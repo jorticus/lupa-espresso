@@ -47,16 +47,17 @@ public:
         for (int i = 0; i < N; i++) {
             auto& state = states[i];
             auto& lastTime = ts[i];
+            const uint32_t now = millis();
             const bool currState = (digitalRead(pins[i]) == levels[i]) ? true : false;
 
             if (currState == state) {
-                lastTime = millis() + ((state) ? 
+                lastTime = now + ((state) ?
                     press_interval_ms :   // Press counter
                     release_interval_ms); // Release counter
             }
             else {
                 // State has changed - wait for signal to become stable (rollover-safe)
-                if ((millis() - lastTime) >= 0) {
+                if (static_cast<int32_t>(now - lastTime) >= 0) {
                     state = currState;
                     if (state) {
                         if (cb_onButtonPress) cb_onButtonPress(i);
@@ -65,7 +66,7 @@ public:
                     }
 
                     // Reset the timer
-                    lastTime = millis() + ((state) ? 
+                    lastTime = now + ((state) ?
                         press_interval_ms :   // Press counter
                         release_interval_ms); // Release counter
                 }

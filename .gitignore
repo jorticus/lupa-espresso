@@ -10,3 +10,12 @@ secrets.json
 
 __pycache__/
 img/src/
+
+hardware/fp-info-cache
+*.kicad_prl
+
+*.zip
+_temp/
+sim/
+docs/
+tools/lupa_experiment/
