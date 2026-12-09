@@ -12,14 +12,15 @@
 #include "BrewControl.h"
 #include "MqttParamManager.h"
 #include "Debug.h"
-#include <lwip/dns.h>
-#include <NetworkManager.h>
+#include "AsyncDns.h"
 
 /// @brief MQTT connection timeout.
 /// Must be less than the watchdog timer!!
 const int NET_CONNECT_TIMEOUT_SEC = 2;
 
 const int NET_RECONNECT_INTERVAL_MS = 3000;
+const uint32_t DNS_LOOKUP_TIMEOUT_MS = 8000;
+const int32_t NET_CONNECT_TIMEOUT_MS = 2000;
 
 // version.py
 extern const char* GEN_BUILD_VERSION;
@@ -214,110 +215,54 @@ void onConnect() {
 #include <esp_task_wdt.h>
 const uint32_t WDT_TIMEOUT_SEC = 4;
 
-#if 0 // TODO: Migrate to Arduino 3.x
-static EventGroupHandle_t _arduino_event_group = NULL;
-
-static void wifi_dns_found_callback(const char *name, const ip_addr_t *ipaddr, void *callback_arg)
-{
-    if (ipaddr) {
-        (*reinterpret_cast<IPAddress*>(callback_arg)) = ipaddr->u_addr.ip4.addr;
-    }
-    xEventGroupSetBits(_arduino_event_group, WIFI_DNS_DONE_BIT);
-}
-#endif
-
-#if 0 // TODO: Migrate to Arduino 3.x
-/// @brief Resolve a hostname by querying DNS, with timeout
-/// @details Reimplementation of WiFiGeneric::hostByName that lets you specify a timeout
-/// @param hostname Hostname to query
-/// @param result IP address of the hostname
-/// @param timeout_ms Timeout, in milliseconds
-/// @return True if DNS query was successful
-static bool hostByName(const char* hostname, IPAddress& result, uint32_t timeout_ms = 1000) {
-    if (!result.fromString(hostname)) {
-        ip_addr_t addr;
-        result = static_cast<uint32_t>(0);
-
-        if (!_arduino_event_group) {
-            _arduino_event_group = xEventGroupCreate();
-            xEventGroupSetBits(_arduino_event_group, WIFI_DNS_IDLE_BIT);
-        }
-
-        xEventGroupWaitBits(
-            _arduino_event_group, 
-            WIFI_DNS_IDLE_BIT,
-            pdFALSE,
-            pdTRUE,
-            timeout_ms / portTICK_PERIOD_MS);
-
-        xEventGroupClearBits(_arduino_event_group, WIFI_DNS_IDLE_BIT | WIFI_DNS_DONE_BIT);
-
-        err_t err = dns_gethostbyname(hostname, &addr, &wifi_dns_found_callback, &result);
-        if (err == ERR_OK && addr.u_addr.ip4.addr) {
-            result = addr.u_addr.ip4.addr;
-        } else if (err == ERR_INPROGRESS) {
-            xEventGroupWaitBits(
-                _arduino_event_group, 
-                WIFI_DNS_DONE_BIT,
-                pdFALSE,
-                pdTRUE,
-                timeout_ms / portTICK_PERIOD_MS );
-
-            xEventGroupClearBits(_arduino_event_group, WIFI_DNS_DONE_BIT);
-            xEventGroupSetBits(_arduino_event_group, WIFI_DNS_IDLE_BIT);
-
-            if ((uint32_t)result == 0) {
-                Debug.println("ERROR: DNS lookup timeout");
-            }
-        }
-    }
-
-    return (uint32_t)result != 0;
-}
-#endif
-
 void HomeAssistant::process() {
     static unsigned long t_last = 0;
     static unsigned long t_last_connect = 0;
     static State::MachineState last_ui_state = State::MachineState::Init;
+    enum class DnsPhase : uint8_t {
+        Idle,
+        Resolving,
+    };
+    static DnsPhase dns_phase = DnsPhase::Idle;
+    static uint32_t dns_generation = 0;
+    static uint32_t dns_started_ms = 0;
 
     if (!isInitialized)
         return;
 
     if (!client.connected()) {
-        // Throttle reconnection attempts
-        if ((millis() - t_last_connect) > NET_RECONNECT_INTERVAL_MS) {
+        if (dns_phase == DnsPhase::Idle &&
+            (millis() - t_last_connect) > NET_RECONNECT_INTERVAL_MS) {
             net.stop();
             Debug.printf("Connecting to MQTT @ %s:%d\n", secrets::mqtt_server, secrets::mqtt_port);
 
-            // Perform DNS lookup, returning immediately if address was not found.
-            // This prevents blocking of the main task if the server is not available.
-            // If the server is available, the next iteration of the loop should pick up the cached value immediately.
+            dns_generation = AsyncDns::start(secrets::mqtt_server);
+            if (dns_generation == 0) {
+                Debug.println("ERROR: DNS lookup could not be started");
+            } else {
+                dns_started_ms = millis();
+                dns_phase = DnsPhase::Resolving;
+            }
+            t_last_connect = millis();
+        }
+        else if (dns_phase == DnsPhase::Resolving) {
             IPAddress host_addr;
-            // if (hostByName(secrets::mqtt_server, host_addr, 0)) {
-            if (Network.hostByName(secrets::mqtt_server, host_addr)) {
-                // esp_task_wdt_reset();
+            AsyncDns::State dns_state = AsyncDns::poll(dns_generation, host_addr);
 
+            if (dns_state == AsyncDns::State::Success) {
+                dns_phase = DnsPhase::Idle;
                 Debug.println("DNS lookup succeeded");
-                // Connect WiFi client with timeout
-                // NOTE: This may block the task for up to the timeout.
-                // For best results it would be beneficial to figure out how to do this asynchronously...
-                net.setTimeout(NET_CONNECT_TIMEOUT_SEC);
-                int r = net.connect(host_addr, secrets::mqtt_port);
-                if (r && net.connected()) {
-                    // esp_task_wdt_reset();
-                    
-                    Debug.println("MQTT server socket connected");
-                    // The socket is now connected, try to establish an MQTT connection.
-                    // This may also introduce a delay for up to the timeout, but should only occur once on startup.
-                    // Note: The timeout below is for the MQTT connection itself, not the underlying socket. 
-                    client.setSocketTimeout(NET_CONNECT_TIMEOUT_SEC);
-                    bool connected = HAComponentManager::connectClientWithAvailability(client, 
-                        secrets::device_name, 
-                        secrets::mqtt_username, 
-                        secrets::mqtt_password);
 
-                    // esp_task_wdt_reset();
+                net.stop();
+                int r = net.connect(host_addr, secrets::mqtt_port, NET_CONNECT_TIMEOUT_MS);
+                if (r && net.connected()) {
+                    Debug.println("MQTT server socket connected");
+                    client.setSocketTimeout(NET_CONNECT_TIMEOUT_SEC);
+                    bool connected = HAComponentManager::connectClientWithAvailability(
+                        client,
+                        secrets::device_name,
+                        secrets::mqtt_username,
+                        secrets::mqtt_password);
 
                     if (connected) {
                         Debug.println("MQTT connected, publishing config...");
@@ -325,9 +270,16 @@ void HomeAssistant::process() {
                         reportState();
                     }
                 }
+                t_last_connect = millis();
+            } else if (dns_state == AsyncDns::State::Failure) {
+                dns_phase = DnsPhase::Idle;
+                Debug.println("ERROR: DNS lookup failed");
+                t_last_connect = millis();
+            } else if ((millis() - dns_started_ms) >= DNS_LOOKUP_TIMEOUT_MS) {
+                dns_phase = DnsPhase::Idle;
+                Debug.println("ERROR: DNS lookup timeout");
+                t_last_connect = millis();
             }
-            
-            t_last_connect = millis();
         }
     }
     else {
