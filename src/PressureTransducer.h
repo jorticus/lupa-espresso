@@ -2,11 +2,17 @@
 
 #include <stdint.h>
 
-typedef struct {
+namespace PressureSensor {
+struct Sample {
     bool is_valid;
+    int32_t raw_pressure_counts;
     int pressure;
     int temperature;
-} pressure_sample_t;
+    uint64_t read_timestamp_us;
+};
+}
+
+static_assert(sizeof(PressureSensor::Sample) >= 24, "PressureSensor::Sample layout changed");
 
 /// @brief Interface for Xidibei I2C pressure transducer
 class PressureTransducer
@@ -29,7 +35,7 @@ public:
 
     /// @brief Read the latest sample from the sensor
     /// @return A structure containing temperature, pressure, and whether the sample is valid
-    pressure_sample_t readSample();
+    PressureSensor::Sample readSample();
 
 private:
     bool readRegister(uint8_t reg, uint8_t* buf, size_t len);

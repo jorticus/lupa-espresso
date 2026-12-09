@@ -3,6 +3,7 @@
 #include <stdint.h>
 #include "BrewControl.h"
 #include "IO.h"
+#include "SensorSampler.h"
 #include "MqttParamManager.h"
 #include "Debug.h"
 
@@ -128,6 +129,18 @@ public:
         rate(rate)
         { }
 
+    void activate() const override {
+        // Seed the ramp from the CURRENT measured pressure, NOT the (possibly stale) global
+        // pressure setpoint. After a flow stage the setpoint is still the retained brew-pressure
+        // default (e.g. 10 bar), so for a rising ramp whose target is BELOW that default
+        // (Londinium/Slayer ramp UP to 9) step() would immediately satisfy setPressure>=target and
+        // JUMP straight to the target instead of ramping. Starting from the measured pressure makes
+        // the ramp actually ramp. Floor avoids the setPressure(<=0)->disableOutput() side effect.
+        float p0 = SensorSampler::getPressure();
+        if (p0 < 0.3f) p0 = 0.3f;
+        BrewControl::setPressure(p0);
+    }
+
     bool step(const State& state) const override {
         if (
             ((rate > 0) && (state.setPressure >= target)) ||
@@ -142,7 +155,7 @@ public:
         }
     }
 
-    void print() const override { Debug.printf("Ramp Pressure to %.1f @ %.1f/s\n", target, rate*10.0f); }
+    void print() const override { Debug.printf("Ramp Pressure to %.1f @ %.2f bar/s\n", target, rate); }
 
 protected:
     const float target;
@@ -189,9 +202,7 @@ public:
         : _conditional(conditional) { }
 
     bool step(const State& state) const override {
-        bool c = _conditional(state);
-        Debug.printf("CONDITION: %s\n", c ? "TRUE" : "FALSE");
-        return c;
+        return _conditional(state);
     }
 
     void print() const override { Debug.printf("Condition\n"); }
@@ -232,11 +243,9 @@ using ProfilesList = std::vector<std::tuple<std::string, Profile>>;
 
 }
 
-extern const ProfileDefs::ProfilesList s_profiles;
-extern const std::vector<std::string> s_profileNames;
-
 namespace BrewProfiles {
 
     const std::vector<std::string> getProfileNames();
+    const ProfileDefs::ProfilesList& getProfiles();
 
 }

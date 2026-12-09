@@ -15,7 +15,7 @@ namespace Defaults {
     // NOTE: If this is changed, the coefficients will need to be updated too
     static const unsigned long UpdatePeriodMs = 1000;
 
-    static float SetPoint = CONFIG_BOILER_TEMPERATURE_C;
+    static float SetPoint = CONFIG_HX_BREW_TEMPERATURE_C;
 
     static const float Kp = 20.0f;
     static const float Ki = 0.10f; //Kp / 20.0f; // Ki = Kp / Tn
@@ -26,8 +26,8 @@ namespace Defaults {
     // This was emperically determined with the cover off, ambient temperature ~20C
     static const float PlantOffset = 10.0f;
 
-    static const float MaxBoilerTemperature = CONFIG_MAX_BOILER_TEMPERATURE_C;
-    static const float RegulationRange = CONFIG_BOILER_PID_RANGE_C;
+    static const float MaxHxTemperature = CONFIG_MAX_HX_TEMPERATURE_C;
+    static const float RegulationRange = CONFIG_HX_PID_RANGE_C;
 }
 
 
@@ -40,8 +40,6 @@ namespace Defaults {
 
 static fPID pid;
 static fPID pid2;
-
-const float MAX_BOILER_TEMPERATURE = CONFIG_MAX_BOILER_TEMPERATURE_C;
 
 namespace HeatControl {
 
@@ -56,8 +54,9 @@ MqttParam::Parameter<float> param_kd("pid/boiler/kd", Defaults::Kd, [] (float va
 MqttParam::Parameter<float> param_kd2("pid/boiler/kd2", Defaults::Kd2, [] (float val) { updatePidCoefficients(); });
 MqttParam::Parameter<float> param_po("pid/boiler/po", Defaults::PlantOffset, [] (float val) { updatePidCoefficients(); });
 
-MqttParam::Parameter<float> param_boilerTemp("brew/boiler_temp", CONFIG_BOILER_TEMPERATURE_C,       [] (float val) { setProfile(operating_profile); });
-MqttParam::Parameter<float> param_steamTemp("brew/steam_temp",   CONFIG_BOILER_STEAM_TEMPERATURE_C, [] (float val) { setProfile(operating_profile);  });
+// Keep the MQTT topic stable while using the physical RTD1/HX name in code and UI.
+MqttParam::Parameter<float> param_hxTemp("brew/boiler_temp", CONFIG_HX_BREW_TEMPERATURE_C,       [] (float val) { setProfile(operating_profile); });
+MqttParam::Parameter<float> param_steamTemp("brew/steam_temp",   CONFIG_HX_STEAM_TEMPERATURE_C, [] (float val) { setProfile(operating_profile);  });
 
 // DEBUG
 ValueArray<float, numSamples> pid_i;
@@ -149,10 +148,10 @@ float calculateTuningTick(float pid_input) {
     }
 
     // // 100% if below setpoint, 0% if above, with 1C hysteresis
-    // if (pid_input < (CONFIG_BOILER_TUNING_TEMPERATURE_C + 1.0f)) {
+    // if (pid_input < (CONFIG_HX_TUNING_TEMPERATURE_C + 1.0f)) {
     //     pid_output = 100.0f;
     // }
-    // else if (pid_input > (CONFIG_BOILER_TUNING_TEMPERATURE_C - 1.0f)) {
+    // else if (pid_input > (CONFIG_HX_TUNING_TEMPERATURE_C - 1.0f)) {
     //     pid_output = 0.0f;
     // }
 
@@ -193,11 +192,10 @@ void processControlLoop()
     static float pid_output = 0.0f;
     static int tuning_phase = 0;
 
-    if (!SensorSampler::isTemperatureValid() || 
+    if (!SensorSampler::isHxTemperatureValid() ||
         IO::isWaterTankLow() || 
         IO::isBoilerTankLow() ||
-        (operating_profile == BoilerProfile::Off) ||
-        BrewControl::getMode() == BrewControl::BrewMode::TuningPressure)
+        (operating_profile == BoilerProfile::Off))
     {
         IO::setHeatPower(0.0f);
     }
@@ -210,10 +208,10 @@ void processControlLoop()
 
 
         // TODO: Temperature2 should be optional
-        float pid_input = SensorSampler::getTemperature(); // HX
-        float pid_input_2 = SensorSampler::getTemperature2(); // Boiler
+        float pid_input = SensorSampler::getHxTemperature();
+        float pid_input_2 = SensorSampler::getBoilerTemperature();
 
-        if (pid_input > Defaults::MaxBoilerTemperature) {
+        if (pid_input > Defaults::MaxHxTemperature) {
             IO::setHeatPower(0.0f);
             pid.reset();
             pid2.reset();
@@ -289,7 +287,7 @@ void setProfile(BoilerProfile mode) {
             break;
         case BoilerProfile::Brew:
             Debug.println("Brew");
-            pid.setSetpoint(param_boilerTemp.value());
+            pid.setSetpoint(param_hxTemp.value());
             break;
         case BoilerProfile::Steam:
             Debug.println("Steam");
@@ -297,11 +295,11 @@ void setProfile(BoilerProfile mode) {
             break;
         case BoilerProfile::Idle:
             Debug.println("Idle");
-            pid.setSetpoint(CONFIG_BOILER_IDLE_TEMPERATURE_C);
+            pid.setSetpoint(CONFIG_HX_IDLE_TEMPERATURE_C);
             break;
         case BoilerProfile::Tuning:
             Debug.println("Tuning");
-            pid.setSetpoint(CONFIG_BOILER_TUNING_TEMPERATURE_C);
+            pid.setSetpoint(CONFIG_HX_TUNING_TEMPERATURE_C);
             break;
     }
 }

@@ -34,13 +34,16 @@ namespace UI {
 using namespace State;
 using namespace UI::Widgets;
 
+static State::Snapshot s_uiSnapshot = {};
 
 void uiFreezeGraphs() {
-    for (int i = 0; i < pressureSamples.size(); i++) {
-        pressureSamplesFrozen.add(pressureSamples[i]);
+    const auto& pressure_history = SensorSampler::getPressureSamples();
+    for (size_t i = 0; i < pressure_history.size(); i++) {
+        pressureSamplesFrozen.add(pressure_history.get(i));
     }
-    for (int i = 0; i < flowSamples.size(); i++) {
-        flowSamplesFrozen.add(flowSamples[i]);
+    const auto& flow_history = SensorSampler::getFlowSamples();
+    for (size_t i = 0; i < flow_history.size(); i++) {
+        flowSamplesFrozen.add(flow_history.get(i));
     }
 }
 
@@ -134,8 +137,8 @@ void uiRenderPressureGauge(GfxCanvas& gfx, bool postbrew = false) {
 
     if (postbrew) {
         float avg = 0.0f;
-        if (brewStats.brew_pressure_avg_count > 0)
-            avg = brewStats.avg_brew_pressure / brewStats.brew_pressure_avg_count;
+        if (s_uiSnapshot.brew_stats.brew_pressure_avg_count > 0)
+            avg = s_uiSnapshot.brew_stats.avg_brew_pressure / s_uiSnapshot.brew_stats.brew_pressure_avg_count;
 
         uiRenderLabelFormattedCentered(gfx,
             y,
@@ -143,7 +146,7 @@ void uiRenderPressureGauge(GfxCanvas& gfx, bool postbrew = false) {
             "%.1f Bar",
             avg);
     }
-    else if (uiState == MachineState::Brewing) {
+    else if (s_uiSnapshot.machine_state == MachineState::Brewing) {
         uiRenderLabelFormattedCentered(gfx,
             y,
             TFT_WHITE,
@@ -153,12 +156,12 @@ void uiRenderPressureGauge(GfxCanvas& gfx, bool postbrew = false) {
 }
 
 float getTemperatureMaxRange() {
-    return CONFIG_MAX_BOILER_TEMPERATURE_C;
+    return CONFIG_MAX_HX_TEMPERATURE_C;
 }
 float getTemperatureMinRange() {
     const float range1 = 20.0f;
     const float range2 = 100.0f;
-    if ((uiState != MachineState::Preheat) && (SensorSampler::getTemperature() >= range2)) {
+    if ((s_uiSnapshot.machine_state != MachineState::Preheat) && (SensorSampler::getHxTemperature() >= range2)) {
         // Use smaller range when up to temperature
         return range2;
     }
@@ -168,7 +171,7 @@ float getTemperatureMinRange() {
 }
 
 void uiRenderTemperatureGauge(GfxCanvas& gfx) {
-    float temperature = SensorSampler::getTemperature();
+    float temperature = SensorSampler::getHxTemperature();
     float min_temp = getTemperatureMinRange();
     float max_temp = getTemperatureMaxRange();
     float value_norm = (temperature - min_temp) / (max_temp - min_temp);
@@ -190,9 +193,9 @@ void uiRenderFlowGauge(GfxCanvas& gfx, bool postbrew = false) {
     //uiRenderLabelFormattedCentered(gfx, -60, TFT_RED, "%.3f", flow);
 
     if (postbrew) {
-        uiRenderLabelFormattedCentered(gfx, y, TFT_WHITE, "%.0f mL", brewStats.total_volume);
+        uiRenderLabelFormattedCentered(gfx, y, TFT_WHITE, "%.0f mL", s_uiSnapshot.brew_stats.total_volume);
     }
-    else if (uiState == MachineState::Brewing) {
+    else if (s_uiSnapshot.machine_state == MachineState::Brewing) {
         // NOTE: Only accurate to +/- 10mL assuming system is primed
         // Cannot fully account for volume lost to internal plumbing
         float flow_accum = SensorSampler::getTotalFlowVolume();
@@ -212,27 +215,31 @@ void uiRenderTemperatureGraph(GfxCanvas& gfx, uint16_t color = TFT_WHITE) {
     uiRenderGraph(gfx, HeatControl::pid_d,  pid_min, pid_max, TFT_YELLOW);
     uiRenderGraph(gfx, HeatControl::pid_d2, pid_min, pid_max, TFT_RED);
 
-    uiRenderGraph(gfx, temperatureSamples2, min_value, max_value, TFT_SILVER);
+    uiRenderGraph(gfx, SensorSampler::getBoilerTemperatureSamples(), min_value, max_value, TFT_SILVER);
 #endif
 
-    uiRenderGraph(gfx, temperatureSamples,  min_value, max_value, color, HeatControl::getSetpoint());
+    uiRenderGraph(gfx, SensorSampler::getHxTemperatureSamples(),  min_value, max_value, color, HeatControl::getSetpoint());
 }
 
 void uiRenderBrewGraph(GfxCanvas& gfx, bool freeze = false) {
     {
         float min_value = 0.0f;
         float max_value = PRESSURE_UI_MAX_BAR;
-        auto& samples = (freeze) ? pressureSamplesFrozen : pressureSamples;
-
-        uiRenderGraph(gfx, samples, min_value, max_value, COLOUR_PRESSURE);
+        if (freeze) {
+            uiRenderGraph(gfx, pressureSamplesFrozen, min_value, max_value, COLOUR_PRESSURE);
+        } else {
+            uiRenderGraph(gfx, SensorSampler::getPressureSamples(), min_value, max_value, COLOUR_PRESSURE);
+        }
     }
 
     {
         float min_value = 0.0f;
         float max_value = FLOW_UI_MAX_VALUE;
-        auto& samples = (freeze) ? flowSamplesFrozen : flowSamples;
-
-        uiRenderGraph(gfx, samples, min_value, max_value, COLOUR_FLOW_RATE);
+        if (freeze) {
+            uiRenderGraph(gfx, flowSamplesFrozen, min_value, max_value, COLOUR_FLOW_RATE);
+        } else {
+            uiRenderGraph(gfx, SensorSampler::getFlowSamples(), min_value, max_value, COLOUR_FLOW_RATE);
+        }
     }
 }
 
@@ -241,7 +248,7 @@ void uiRenderPostBrewScreen(GfxCanvas& gfx)
     // Display snapshot of last brew graph
     uiRenderBrewGraph(gfx, true);
 
-    float brewTimeSec = (brewStats.end_brew_time - brewStats.start_brew_time) / 1000.0f;
+    float brewTimeSec = (s_uiSnapshot.brew_stats.end_brew_time - s_uiSnapshot.brew_stats.start_brew_time) / 1000.0f;
 
 #if 0
     // Rate the brew
@@ -256,9 +263,9 @@ void uiRenderPostBrewScreen(GfxCanvas& gfx)
     }
 
     // A proper brew should reach 8 bar ideally
-    if (brewStats.brew_pressure_avg_count > 0) {
+    if (s_uiSnapshot.brew_stats.brew_pressure_avg_count > 0) {
         const float min_required_brew_pressure = 7.0f;
-        float avg_pressure = brewStats.avg_brew_pressure / brewStats.brew_pressure_avg_count;
+        float avg_pressure = s_uiSnapshot.brew_stats.avg_brew_pressure / s_uiSnapshot.brew_stats.brew_pressure_avg_count;
         if (avg_pressure < min_required_brew_pressure) {
             text = "NO PRESSURE";
         }
@@ -284,7 +291,7 @@ void uiRenderBrewingScreen(GfxCanvas& gfx) {
 
     //uiRenderLabelCentered(gfx, 0, TFT_WHITE, "BREWING");
 
-    float brewTimeSec = (millis() - brewStats.start_brew_time) / 1000.0f;
+    float brewTimeSec = (millis() - s_uiSnapshot.brew_stats.start_brew_time) / 1000.0f;
     uiRenderLabelFormattedCentered(gfx, 
         0, 
         TFT_WHITE,
@@ -349,18 +356,18 @@ void renderLeft(GfxCanvas& gfx) {
 
     uiRenderTemperatureGraph(gfx);
 
-    float t_boiler = SensorSampler::getTemperature();
+    float t_hx = SensorSampler::getHxTemperature();
 
     // Render current temperature
-    bool is_t_valid = SensorSampler::isTemperatureValid() && (t_boiler > 1.0f);
+    bool is_t_valid = SensorSampler::isHxTemperatureValid() && (t_hx > 1.0f);
     uiRenderLabelFormattedCentered(gfx,
         80,
         TFT_WHITE,
         (is_t_valid ? "%.2f C" : "- C"), 
-        t_boiler);
+        t_hx);
 
     // // Estimated grouphead temperature
-    // bool is_est_valid = SensorSampler::isTemperatureValid() && (t_boiler > 100.0f);
+    // bool is_est_valid = SensorSampler::isHxTemperatureValid() && (t_hx > 100.0f);
     // if (is_est_valid) {
     //     float t_estimated = SensorSampler::getEstimatedGroupheadTemperature();
     //     uiRenderLabelFormattedCentered(gfx,
@@ -420,7 +427,7 @@ void uiRenderFaultRing(GfxCanvas& gfx) {
     const char* status_str = nullptr;
     unsigned long t = millis();
 
-    switch (uiFault) {
+    switch (s_uiSnapshot.fault_state) {
         case FaultState::LowWater:
             status_str = "FILL WATER";
             break;
@@ -453,8 +460,8 @@ void uiRenderFaultRing(GfxCanvas& gfx) {
     uint16_t color = TFT_RGB656(c, 0, 0);
 
     uiRenderStatusRing(gfx, status_str, color, ring_w);
-    if (uiFaultMessage != nullptr) {
-        uiRenderLabelCentered(gfx, 24, TFT_WHITE, uiFaultMessage);
+    if (s_uiSnapshot.fault_message != nullptr) {
+        uiRenderLabelCentered(gfx, 24, TFT_WHITE, s_uiSnapshot.fault_message);
     }
 }
 
@@ -472,7 +479,10 @@ void renderRight(GfxCanvas& gfx) {
     ring_w = ring_w_min + 10 + (sinf((t * 0.1f) * deg2rad + PI) * 5.0f);
 
     // Render UI elements for the current state
-    switch (uiState) {
+    switch (s_uiSnapshot.machine_state) {
+        case MachineState::Off:
+            break;
+
         case MachineState::Init:
             uiRenderStatusRing(gfx, "INIT", TFT_BLUE, ring_w);
             break;
@@ -492,7 +502,7 @@ void renderRight(GfxCanvas& gfx) {
 
         case MachineState::Ready:
         case MachineState::PostBrew:
-            if (brewStats.start_brew_time > 0) {
+            if (s_uiSnapshot.brew_stats.start_brew_time > 0) {
                 // Show post-brew snapshot graph + brew time
                 uiRenderPostBrewScreen(gfx);
 
@@ -651,7 +661,7 @@ void uiRenderGlobalAnimations() {
 }
 
 void uiRenderBackground(GfxCanvas& gfx) {
-    if (uiState == MachineState::Ready) {
+    if (s_uiSnapshot.machine_state == MachineState::Ready) {
         uiRenderImage(gfx, 0, 0, bg_coffee_eye);
     }
     else {
@@ -661,9 +671,10 @@ void uiRenderBackground(GfxCanvas& gfx) {
 }
 
 void render() {
+    s_uiSnapshot = State::getSnapshot();
     auto t1 = millis();
 
-    // if (uiState == MachineState::Off && power_off_anim == 0) {
+    // if (s_uiSnapshot.machine_state == MachineState::Off && power_off_anim == 0) {
     //     return;
     // }
 
@@ -674,7 +685,7 @@ void render() {
     uiRenderBackground(gfx_left);
     uiRenderBackground(gfx_right);
 
-    if (uiState == MachineState::SensorTest) {
+    if (s_uiSnapshot.machine_state == MachineState::SensorTest) {
         uiRenderSensorTest();
     }
 

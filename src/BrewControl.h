@@ -1,22 +1,18 @@
 #pragma once
 
 #include <string>
+#include <vector>
+#include <stdint.h>
 
 /// @brief Grouphead pressure control loop
 namespace BrewControl {
 
-    enum class BrewMode {
-        // Constant pressure, begin/end with lever
-        ManualPressure,
-        // Constant flow rate, begin/end with lever
-        ManualFlow,
-
-        // PID tuning
-        TuningPressure,
-        TuningFlow,
-
-        // Dynamic brew profiles
-        DynamicProfile,
+    enum class BrewProfile : uint8_t {
+        /// @brief Standard shot: full-duty fill, 4 bar handoff, then pressure regulation.
+        Standard = 0,
+        FixedPressure = 1,
+        FixedFlow = 2,
+        Dynamic = 3,
     };
 
     typedef struct {
@@ -25,14 +21,57 @@ namespace BrewControl {
         float conductance;
         float pressure_target;
         float dP;
+        float u;
         bool collapsed;
         bool stable;
     } BrewMetrics;
 
-    /// @brief Set the target brew pressure (manual pressure profile)
+    /// @brief Cascade shot phase (two-stage preinfusion).
+    enum class ShotPhase : uint8_t {
+        Inactive = 0,
+        Fill = 1,
+        Regulate = 2,
+    };
+
+    /// @brief Latest live control tick for real-time telemetry and the web dashboard.
+    /// This is not shot history; completed-shot consumers should use getLastShotSummary().
+    struct ControlObservation {
+        uint64_t timestamp_us;
+        uint32_t dt_us;
+        uint32_t execution_us;
+        uint32_t sequence;
+        uint32_t overrun_total;
+        float setpoint;         ///< brew target pressure (bar)
+        float command;          ///< instantaneous tracked command (preinfusion/brew), bar
+        float measured_pressure; ///< pressure seen by this control tick (bar)
+        float feasible_ref;     ///< cascade controller feasible reference r, bar
+        float compliance;       ///< online compliance estimate C_hat, mL/bar
+        float conductance;      ///< online conductance estimate G_hat, mL/s/bar
+        float duty;             ///< applied pump duty [0,1]
+        uint8_t profile;
+        uint8_t phase;          ///< ShotPhase
+        uint8_t submode;        ///< REGULATE sub-mode: 0 = pressure, 1 = flow
+        bool active;
+    };
+
+    /// @brief Post-shot summary for Home Assistant barista sensors (filled at brew end).
+    struct ShotSummary {
+        bool valid;                 ///< a shot has completed since boot
+        float duration_s;           ///< lever-pull to release
+        float preinfuse_s;          ///< open-loop fill duration
+        float volume_ml;            ///< flow-inferred cup volume (proxy, not gravimetric)
+        float peak_pressure_bar;
+        float avg_pressure_bar;     ///< mean over the regulated portion
+        float avg_conductance;      ///< mean online G_hat (puck resistance) over the shot
+        float avg_pump_effort_pct;  ///< mean applied pump duty during regulation, percent
+        bool channeled;             ///< channeling detected (flow >> G_hat*P sustained)
+        bool pump_saturated;        ///< pump ran at ~full duty a sustained fraction (too tight/open)
+    };
+
+    /// @brief Set the active pressure target.
     void setPressure(float sp);
 
-    /// @brief Set the target flow rate (manual flow profile)
+    /// @brief Set the active flow target.
     void setFlowRate(float sp);
 
     /// @brief Disable the pump output until setPressure or setFlowRate is called again
@@ -57,14 +96,14 @@ namespace BrewControl {
     /// @return true if the profile has finished (shot has been completed)
     bool isProfileComplete();
 
-    /// @brief Set the brew regulation mode (Pressure, Flow Rate, Dynamic)
-    void setMode(BrewMode profile);
+    /// @brief Get the selected brew profile category.
+    BrewProfile getSelectedProfile();
 
-    /// @brief Get the current brew mode
-    BrewMode getMode();
+    /// @brief Get every profile name accepted by setProfile().
+    std::vector<std::string> getAvailableProfiles();
 
-    /// @brief Set the brew profile to use when lever is pulled
-    bool setProfile(std::string profileName);
+    /// @brief Set the canonical brew profile to use when lever is pulled.
+    bool setProfile(const std::string& profileName);
 
     /// @brief Get the current brew profile as a string, including dynamic profiles
     std::string getProfileString();
@@ -74,6 +113,12 @@ namespace BrewControl {
     // float getTargetError();
     BrewMetrics getMetrics();
 
-    /// @brief Return the current PID setpoint (could be pressure or flowrate, check getMode())
+    /// @brief Return the current pressure or flow setpoint.
     float getCurrentSetpoint();
+
+    /// @brief Atomically copy timing and state from the latest control tick.
+    ControlObservation getControlObservation();
+
+    /// @brief Summary of the most recent completed shot (for Home Assistant barista sensors).
+    ShotSummary getLastShotSummary();
 }

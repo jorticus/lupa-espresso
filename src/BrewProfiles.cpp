@@ -12,12 +12,10 @@ namespace BrewControl {
     extern MqttParam::Parameter<float> param_brewFlowRate;
 }
 
-// // Flat Pressure (Equivalent to BrewMode::ManualPressure)
 // static const std::array<Stage, 1> s_profileFlatPressure = {
 //     SetPressure(BrewControl::param_brewPressure)
 // };
 
-// // Flat Flow Rate (Equivalent to BrewMode::ManualFlow)
 // static const std::array<Stage, 1> s_profileFlatFlowRate = {
 //     SetFlowRate(BrewControl::param_brewFlowRate)
 // };
@@ -37,13 +35,18 @@ static const std::array<Stage, 5> s_profileLondinium = {
 
 
 // Blooming espresso (grind finer, 1:2, 1:2.5 ratio)
-// 6 bar preinfusion, cut flow, wait 30 sec
-// 8-9 bar 
+// 6 bar preinfusion, cut flow, then soak.
+// NOTE: WaitUntil takes ABSOLUTE profile-time (seconds since stage machine start), NOT a relative
+// duration. So SetPressure(6)+WaitUntil(5) prewets to t=5 s, PumpOff cuts flow, and WaitUntil(15)
+// soaks (pump off) only until t=15 s, a roughly 10 s soak. For the ~30 s soak the
+// header/roast notes describe, raise this to WaitUntil(35.0f) -- left at 15 s as the shipped default;
+// it is an operator taste/roast choice, so it is not changed blind here.
+// 8-9 bar
 static const std::array<Stage, 5> s_profileBloom = {
     SetPressure(6.0f),
     WaitUntil(5.0f),
     PumpOff(), // Cut flow
-    WaitUntil(15.0f), // TODO: Should be 30 sec
+    WaitUntil(15.0f), // ~10 s soak (absolute t=15 s); WaitUntil(35) would give the ~30 s soak
     SetPressure(BrewControl::param_brewPressure)
 };
 
@@ -62,7 +65,11 @@ static const std::array<Stage, 3> s_profileDeclining = {
 // preinfuse 1-2mL/s until pressure raises (not when drips appear)
 // ramp up to 8-9 bars
 // optionally taper to 6 bar
-static const std::array<Stage, 6> s_profileSlayerShot = {
+// Turn the pump OFF FIRST so the "wait for the system to depressurize" stage can
+// actually reach P<2 -- with the pump left running at the preinfusion command it could never bleed
+// down and the profile would stall. Pump-off is the safe direction; pressure bleeds via puck/OPV.
+static const std::array<Stage, 7> s_profileSlayerShot = {
+    PumpOff(), // Cut flow so the system can depressurize (safe; bleeds via puck/OPV)
     Conditional([](auto& state) { return state.currPressure < 2.0f; }), // Wait for lever to depressurize system
     SetFlowRate(2.0f),
     Conditional([](auto& state) { return state.currPressure >= 3.0f; }),
@@ -85,10 +92,7 @@ static const std::array<Stage, 5> s_profileAllonge = {
 };
 
 /// @brief Strings to show in UI selector
-const ProfilesList s_profiles = {
-    // { "Manual",     s_profileFullManual },
-    // { "Fixed Pressure",  s_profileFlatPressure },
-    // { "Fixed Flow", s_profileFlatFlowRate },
+static const ProfilesList s_profiles = {
     { "Londinium",  s_profileLondinium },
     { "Bloom",      s_profileBloom },
     { "Declining",  s_profileDeclining },
@@ -105,4 +109,8 @@ const std::vector<std::string> BrewProfiles::getProfileNames() {
         Debug.println("ERROR: Brew Profiles not yet intitialized");
     }
     return vec;
+}
+
+const ProfileDefs::ProfilesList& BrewProfiles::getProfiles() {
+    return s_profiles;
 }

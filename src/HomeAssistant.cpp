@@ -10,7 +10,6 @@
 #include "IO.h"
 #include "config.h"
 #include "BrewControl.h"
-#include "BrewProfiles.h"
 #include "MqttParamManager.h"
 #include "Debug.h"
 #include <lwip/dns.h>
@@ -50,9 +49,17 @@ HAComponent<Component::Switch> switch_power(context,
 
 HAComponent<Component::Sensor> sensor_temperature(context, 
     "boiler_t", 
-    "Boiler Temperature", 
+    "HX Temperature",
     sensor_sample_interval_ms, 
     0.0f, 
+    SensorClass::Temperature
+);
+
+HAComponent<Component::Sensor> sensor_boiler_temperature(context,
+    "steam_boiler_t",
+    "Steam Boiler Temperature",
+    sensor_sample_interval_ms,
+    0.0f,
     SensorClass::Temperature
 );
 
@@ -83,13 +90,7 @@ HAComponent<Component::Select> select_profile(context,
     "profile",
     "Brew Profile",
     BrewControl::setProfile, // Callback
-    {
-        "Fixed Pressure",
-        "Fixed Flow Rate",
-        "Tuning: Pressure",
-        "Tuning: Flow Rate",
-        // Dynamic profiles will be added later
-    }, 
+    {},
     "mdi:chart-sankey"
 );
 
@@ -109,10 +110,38 @@ HAComponent<Component::Number> cfg_flowrate(context,
 
 HAComponent<Component::Number> cfg_temperature(context,
     "target_temp",
-    "Boiler Temperature",
+    "HX Temperature Target",
     "lupa/config/brew/boiler_temp", // Backed by MqttParamManager
     InputRange { 100.0f, 125.0f, 1.0f, "°C" }
 );
+
+// ---- Barista virtual sensors derived from the adaptive control loop ----
+// Last completed shot values; the /ws dashboard remains the real-time view.
+HAComponent<Component::Sensor> sensor_puck_resistance(context,
+    "puck_resistance", "Puck Resistance", sensor_sample_interval_ms, 0.0f,
+    SensorClass::Undefined, "mdi:coffee");
+HAComponent<Component::Sensor> sensor_pump_effort(context,
+    "pump_effort", "Pump Effort", sensor_sample_interval_ms, 0.0f,
+    SensorClass::Undefined, "mdi:gauge");
+// Per-shot summary (updated once a shot completes):
+HAComponent<Component::Sensor> sensor_last_shot_time(context,
+    "last_shot_time", "Last Shot Time", slow_sensor_sample_interval, 0.0f,
+    SensorClass::Undefined, "mdi:timer");
+HAComponent<Component::Sensor> sensor_last_shot_volume(context,
+    "last_shot_volume", "Last Shot Volume", slow_sensor_sample_interval, 0.0f,
+    SensorClass::Undefined, "mdi:cup-water");
+HAComponent<Component::Sensor> sensor_last_shot_peak(context,
+    "last_shot_peak_pressure", "Last Shot Peak Pressure", slow_sensor_sample_interval, 0.0f,
+    SensorClass::Pressure, "mdi:gauge-full");
+HAComponent<Component::Sensor> sensor_last_shot_avg(context,
+    "last_shot_avg_pressure", "Last Shot Avg Pressure", slow_sensor_sample_interval, 0.0f,
+    SensorClass::Pressure, "mdi:gauge");
+HAComponent<Component::Sensor> sensor_last_puck_resistance(context,
+    "last_puck_resistance", "Last Shot Puck Resistance", slow_sensor_sample_interval, 0.0f,
+    SensorClass::Undefined, "mdi:coffee-outline");
+HAComponent<Component::Sensor> sensor_last_preinfuse(context,
+    "last_preinfuse_time", "Last Preinfusion Time", slow_sensor_sample_interval, 0.0f,
+    SensorClass::Undefined, "mdi:timer-sand");
 
 void onMessageReceived(char* topic, byte* payload, unsigned int length) {
     String topic_s(topic);
@@ -148,8 +177,8 @@ void HomeAssistant::init() {
 
     client.setCallback(onMessageReceived);
 
-    // Set profiles list after all statics have been initialized.
-    select_profile.addOptions(BrewProfiles::getProfileNames());
+    // Populate the HA selector exclusively from BrewControl's canonical supported-profile list.
+    select_profile.addOptions(BrewControl::getAvailableProfiles());
 
     isInitialized = true;
 }
@@ -317,10 +346,14 @@ void HomeAssistant::process() {
         if ((millis() - t_last) >= interval) {
             t_last = millis();
 
-            // Report current boiler temperature to HA
-            if (SensorSampler::isTemperatureValid()) {
-                auto t = SensorSampler::getTemperature();
+            // Report RTD1/HX and RTD2/steam-boiler temperatures independently.
+            if (SensorSampler::isHxTemperatureValid()) {
+                auto t = SensorSampler::getHxTemperature();
                 sensor_temperature.update(t);
+            }
+            if (SensorSampler::isBoilerTemperatureValid()) {
+                sensor_boiler_temperature.update(
+                    SensorSampler::getBoilerTemperature());
             }
 
             // Report current grouphead pressure to HA
@@ -336,6 +369,18 @@ void HomeAssistant::process() {
             else if (estimated_power < 0.0f) 
                 estimated_power = 0.0f;
             sensor_power.update(estimated_power);
+
+            const auto shot = BrewControl::getLastShotSummary();
+            if (shot.valid) {
+                sensor_puck_resistance.update(shot.avg_conductance);
+                sensor_pump_effort.update(shot.avg_pump_effort_pct);
+                sensor_last_shot_time.update(shot.duration_s);
+                sensor_last_shot_volume.update(shot.volume_ml);
+                sensor_last_shot_peak.update(shot.peak_pressure_bar);
+                sensor_last_shot_avg.update(shot.avg_pressure_bar);
+                sensor_last_puck_resistance.update(shot.avg_conductance);
+                sensor_last_preinfuse.update(shot.preinfuse_s);
+            }
         }
     }
 

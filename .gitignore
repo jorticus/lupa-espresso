@@ -16,6 +16,4 @@ hardware/fp-info-cache
 
 *.zip
 _temp/
-sim/
 docs/
-tools/lupa_experiment/

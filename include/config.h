@@ -1,41 +1,46 @@
 #pragma once
 
-// Target heat exchanger (HX) temperature for brewing (BoilerProfile::Brew)
-// Typically this is 5C lower than the main boiler.
-#define CONFIG_BOILER_TEMPERATURE_C (115.0f) // ~95C on grouphead
-//#define CONFIG_BOILER_TEMPERATURE_C (117.0f) // ~96C on grouphead
-//#define CONFIG_BOILER_TEMPERATURE_C (120.0f) // ~97C on grouphead
-//#define CONFIG_BOILER_TEMPERATURE_C (125.0f) // ~94C on grouphead according to manual
+// RTD1/HX target temperature for brewing (BoilerProfile::Brew).
+#define CONFIG_HX_BREW_TEMPERATURE_C (115.0f) // ~95C on grouphead
+//#define CONFIG_HX_BREW_TEMPERATURE_C (117.0f) // ~96C on grouphead
+//#define CONFIG_HX_BREW_TEMPERATURE_C (120.0f) // ~97C on grouphead
+//#define CONFIG_HX_BREW_TEMPERATURE_C (125.0f) // ~94C on grouphead according to manual
 
-// Target boiler temperature for steaming (BoilerProfile::Steam)
-// #define CONFIG_BOILER_STEAM_TEMPERATURE_C (125.0f)
-#define CONFIG_BOILER_STEAM_TEMPERATURE_C (120.0f)
+// RTD1/HX target while the steam profile is selected.
+#define CONFIG_HX_STEAM_TEMPERATURE_C (120.0f)
 
-// Target boiler temperature in idle mode (BoilerProfile::Idle)
-#define CONFIG_BOILER_IDLE_TEMPERATURE_C (60.0f)
+// RTD1/HX target in idle mode (BoilerProfile::Idle).
+#define CONFIG_HX_IDLE_TEMPERATURE_C (60.0f)
 
-// Target boiler temperature for PID tuning (BoilerProfile::Tuning)
-#define CONFIG_BOILER_TUNING_TEMPERATURE_C (110.f)
+// RTD1/HX target for PID tuning (BoilerProfile::Tuning).
+#define CONFIG_HX_TUNING_TEMPERATURE_C (110.0f)
 
 // Range at which the PID controller is active
 // relative to the current PID setpoint
-#define CONFIG_BOILER_PID_RANGE_C (20.0f)
+#define CONFIG_HX_PID_RANGE_C (20.0f)
 
-// Maximum boiler temperature
-// Heat control loop will be disabled above this temperature.
+// Maximum RTD1/HX temperature accepted by the heat control loop.
 // Important: This does not replace the need for a hardware safety cutoff!
 // The VBM Domobar HX has three safety cutoffs - 
 // A. the pressurestat will regulate the upper temperature
 // B. the over pressure valve on the boiler will release steam if pressure exceeds safe limits
 // C. the thermal fuse will blow if the boiler exterior exceeds safe limits
-// #define CONFIG_MAX_BOILER_TEMPERATURE_C (130.0f)
-#define CONFIG_MAX_BOILER_TEMPERATURE_C (125.0f)
+// #define CONFIG_MAX_HX_TEMPERATURE_C (130.0f)
+#define CONFIG_MAX_HX_TEMPERATURE_C (125.0f)
 
 // Target preheat temperature
 // Defines when to exit the preheat phase and become ready.
 // Does not control actual target temperature, only controls for how
 // long the preheat UI is shown.
-#define CONFIG_BOILER_PREHEAT_TARGET_C (CONFIG_BOILER_TEMPERATURE_C - 5.0f)
+#define CONFIG_HX_PREHEAT_TARGET_C (CONFIG_HX_BREW_TEMPERATURE_C - 5.0f)
+
+// Passive captures are firmware-bounded even if the host disconnects.
+#define CONFIG_CAPTURE_MIN_DURATION_MS (1000u)
+#define CONFIG_CAPTURE_MAX_DURATION_MS (30u * 60u * 1000u)
+#define CONFIG_CAPTURE_SEND_BACKLOG_BYTES (768u)
+#ifndef CONFIG_ENABLE_CONTROL_API
+#define CONFIG_ENABLE_CONTROL_API (false)
+#endif
 
 // Minimum system pressure
 // Machine will attempt to keep pressure above this level when idle

@@ -44,7 +44,7 @@ void uiRenderGauge(GfxCanvas& gfx, float value_norm, uint32_t fg_color, int32_t 
 /// @param max_value Y axis maximum
 /// @param color Color of the line
 template <typename T, size_t N>
-static void uiRenderGraph(GfxCanvas& gfx, ValueArray<T,N>& samples, float min_value, float max_value, uint16_t color = TFT_WHITE, float ref_value = INFINITY) {
+static void uiRenderGraph(GfxCanvas& gfx, const ValueArray<T,N>& samples, float min_value, float max_value, uint16_t color = TFT_WHITE, float ref_value = INFINITY) {
 
     int32_t margin = 40;
     int32_t x = margin;
@@ -65,7 +65,7 @@ static void uiRenderGraph(GfxCanvas& gfx, ValueArray<T,N>& samples, float min_va
     int32_t last_x = -1;
     int32_t last_y = -1;
     for (int i = start; i < samples.size(); i++) {
-        auto sample = samples[i];
+        auto sample = samples.get(i);
 
         if (sample < min_value) sample = min_value;
         else if (sample > max_value) sample = max_value;

@@ -1,5 +1,7 @@
 #pragma once
 
+#include <stdint.h>
+
 namespace State {
     
     typedef struct {
@@ -41,22 +43,23 @@ namespace State {
         FirmwareUpdateFailure
     };
 
-    /// @brief Current state of the UI, controlling what is shown
-    extern MachineState uiState;
+    struct Snapshot {
+        MachineState machine_state;
+        FaultState fault_state;
+        const char* fault_message;
+        BrewStats brew_stats;
+    };
 
-    /// @brief If uiState is Fault, this is the specific fault that occurred.
-    extern FaultState uiFault;
-
-    extern const char* uiFaultMessage;
-
-    /// @brief Statistics of the current brew operation
-    extern BrewStats brewStats;
-
+    /// @brief Atomically copy the UI state, active fault, and brew statistics.
+    Snapshot getSnapshot();
 
     /// @brief Set the UI state, changing what is shown
     void setState(MachineState state);
 
     MachineState getState();
+
+    const char* toString(MachineState state);
+    const char* toString(FaultState state);
 
     /// @brief Set a fault state
     void setFault(FaultState fault, const char* msg = nullptr);
@@ -64,6 +67,12 @@ namespace State {
     /// @brief Set power control state
     /// @param pwr On/off
     void setPowerControl(bool pwr);
+
+    /// @brief Start the existing boiler fill pump/solenoid sequence.
+    void beginFillTankCycle();
+
+    /// @brief Stop the boiler fill pump/solenoid sequence.
+    void stopFillTankCycle();
 
     /// @brief Update internal UI state machine
     void processState();

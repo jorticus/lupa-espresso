@@ -21,6 +21,9 @@
 #include "Panic.h"
 #include "Task.h"
 #include "WebSrv.h"
+#if CONFIG_ENABLE_CONTROL_API
+#include "Capture.h"
+#endif
 #include <esp_task_wdt.h>
 
 // NOTE: WiFiClient default timeout is 3 seconds, WDT should probably be longer than this.
@@ -157,8 +160,8 @@ void taskCoreFunc(void* ctx) {
         SensorSampler::process();
         State::processState();
 
-        if (State::uiState != State::MachineState::FirmwareUpdate && 
-            State::uiState != State::MachineState::Off)
+        if (State::getState() != State::MachineState::FirmwareUpdate &&
+            State::getState() != State::MachineState::Off)
         {
             HeatControl::processControlLoop();
         }
@@ -192,6 +195,9 @@ void initSystem() {
     IO::initPwm();
     //HomeAssistant::init();
 
+#if CONFIG_ENABLE_CONTROL_API
+    Capture::initialize();
+#endif
     bool isSensorsInitialized = SensorSampler::initialize();
 
     HeatControl::initControlLoop();
@@ -213,7 +219,7 @@ void initSystem() {
 
 #if 0
     // If sensors could not be initialized, indicate fault
-    if (State::uiState != State::MachineState::SensorTest && 
+    if (State::getState() != State::MachineState::SensorTest &&
        (!isSensorsInitialized))
     {
         State::setFault(State::FaultState::SensorFailure, "");

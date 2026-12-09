@@ -1,0 +1,45 @@
+{
+  "schema": 1,
+  "campaigns": {
+    "nominal": {
+      "n": 40,
+      "seed0": 500,
+      "dead_time_s": 0.065,
+      "noise_scale": 1.0,
+      "pump_authority_error": 1.0
+    },
+    "three_times_dead_time": {
+      "n": 30,
+      "seed0": 500,
+      "dead_time_s": 0.195,
+      "noise_scale": 1.6,
+      "pump_authority_error": 0.8
+    },
+    "widened_monte_carlo": {
+      "n": 150,
+      "seed0": 91000
+    }
+  },
+  "acceptance": {
+    "peak_nominal_bar_max": 11.0,
+    "filtered_rms_bar_max": 0.40,
+    "mean_offset_bar_max": 0.20,
+    "preinfusion_peak_bar_max": 10.9,
+    "handoff_duty_bump_max": 0.15,
+    "widened_within_0p6_fraction_min": 0.65
+  },
+  "fixtures": {
+    "train": {
+      "path": "fixtures/shots/train.csv",
+      "sha256": "4F99F8DAAE9C9CAADC99C82672332120B4FCB2D73A85C94C133B919249AD83D3",
+      "columns": ["t_s", "duty", "pressure_bar"],
+      "purpose": "grey-box training replay"
+    },
+    "heldout": {
+      "path": "fixtures/shots/heldout.csv",
+      "sha256": "55D4887D5A1948DE7EEB6DAF2C9CE68165526A351BA558EA0CD07F5DE704D7BE",
+      "columns": ["t_s", "duty", "pressure_bar"],
+      "purpose": "held-out replay and authority transfer"
+    }
+  }
+}

@@ -1,8 +1,9 @@
 #pragma once
 
 #include <driver/i2c_master.h>
+#include <stdint.h>
 
-/// @brief Interface for the machine's hardware
+/// @brief Interface for the machine's hardware.
 namespace IO {
 
     /// @brief Initialize GPIO

@@ -18,66 +18,74 @@ namespace SensorSampler {
     /// @brief Process incoming samples
     void process();
 
-// Accessors
+    /// @brief Current RTD1 heat-exchanger (HX) temperature.
+    /// @return Temperature, in degC.
+    float getHxTemperature();
 
-    /// @brief Current heat exchanger (HX) temperature
-    /// @return Temperature, in degC
-    float getTemperature();
+    /// @brief Current RTD2 steam-boiler temperature.
+    /// This shall be greater than or equal to the HX temperature.
+    /// @return Temperature, in degC.
+    float getBoilerTemperature();
 
-    /// @brief Current boiler temperature. This shall be greater or equal to the HX temperature.
-    /// @return Temperature, in degC
-    float getTemperature2();
-
-    /// @brief Whether temperature is at target and has stabilized
+    /// @brief Whether the HX temperature is at target and has stabilized.
     bool isTemperatureStabilized();
 
-    /// @brief Estimated grouphead temperature,
-    /// derived from the boiler temperature.
-    /// @return Temperature, in degC
+    /// @brief Estimated grouphead temperature derived from the HX temperature.
+    /// @return Temperature, in degC.
     float getEstimatedGroupheadTemperature();
 
-    /// @brief Current grouphead pressure
-    /// @return Pressure, in Bar
+    /// @brief Current grouphead pressure.
+    /// @return Pressure, in Bar.
     float getPressure();
     float getPressureUnfiltered();
 
-    /// @brief Current input flowrate
-    /// @return Flowrate, in mL/s
+    /// @brief Current input flow rate.
+    /// @return Flow rate, in mL/s.
     float getFlowRate();
 
     /// @brief Whether water is currently flowing
     bool isFlowing();
 
-    /// @brief Accumulated flow volume
-    /// @return Volume, in mL
+    /// @brief Net group volume delivered to the head = integral of max(0, flow1 - flow2)
+    /// (pump throughput minus OPV recirculation return).
+    /// @return Volume, in mL.
     float getTotalFlowVolume();
+    float getNetGroupVolume();
 
-    /// @brief Reset accumulated flow volume to 0
+    /// @brief Current OPV-return flow rate (flow2 sensor).
+    /// @return Flow rate, in mL/s.
+    float getFlow2Rate();
+
+    /// @brief Reset accumulated flow volume to zero.
     void resetFlowCounter();
+    void resetFlowRateHistory();
 
-    /// @brief Temperature reading is valid
-    /// @return true if valid, false if sensor error or out of range
-    bool isTemperatureValid();
+    /// @brief Whether the RTD1/HX temperature reading is valid.
+    bool isHxTemperatureValid();
 
-    /// @brief Pressure reading is valid
-    /// @return true if valid, false if sensor error or out of range
+    /// @brief Whether the RTD2/boiler temperature reading is valid.
+    bool isBoilerTemperatureValid();
+
+    /// @brief Whether the pressure reading is valid.
+    /// @return true if valid, false if sensor error or out of range.
     bool isPressureValid();
 
-    /// @brief Flow rate reading is valid
-    /// @return true if valid, false if sensor error or out of range
+    /// @brief Whether the flow-rate reading is valid.
+    /// @return true if valid, false if sensor error or out of range.
     bool isFlowRateValid();
 
     static const int numSamples = 300;
-    
-    /// @brief Temperature readings
-    extern ValueArray<float, numSamples> temperatureSamples;
 
-    /// @brief Temperature readings
-    extern ValueArray<float, numSamples> temperatureSamples2;
+    /// @brief Read-only access to the rolling RTD1/HX temperature history.
+    const ValueArray<float, numSamples>& getHxTemperatureSamples();
 
-    /// @brief Pressure readings
-    extern ValueArray<float, numSamples> pressureSamples;
+    /// @brief Read-only access to the rolling RTD2/boiler temperature history.
+    const ValueArray<float, numSamples>& getBoilerTemperatureSamples();
 
-    /// @brief Flow rate readings
-    extern ValueArray<float, numSamples> flowSamples;
+    /// @brief Read-only access to the rolling pressure history.
+    const ValueArray<float, numSamples>& getPressureSamples();
+
+    /// @brief Read-only access to the rolling flow-rate history.
+    const ValueArray<float, numSamples>& getFlowSamples();
+
 }

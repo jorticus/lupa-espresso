@@ -2,6 +2,7 @@
 #include "PressureTransducer.h"
 #include "Debug.h"
 #include "IO.h"
+#include <esp_timer.h>
 
 #define REGISTER_SAMPLE_CONTROL     0x30
 #define REGISTER_PRESSURE_VALUE     0x06
@@ -18,7 +19,7 @@ static i2c_master_dev_handle_t i2c_device;
 bool PressureTransducer::begin() {
     i2c_device_config_t i2c_device_config = {
         .dev_addr_length = I2C_ADDR_BIT_LEN_7,
-        .device_address = 0,
+        .device_address = this->i2c_addr,
         // .scl_speed_hz = 10000
         .scl_speed_hz = 400000
     };
@@ -36,8 +37,15 @@ bool PressureTransducer::begin() {
         return false;
     }
 
-    while (!isSampleReady())
-        continue;
+    // Bounded wait for the first conversion. An unbounded spin here would hang boot
+    // forever if the sensor ACKs but never clears its sampling bit -> on an OTA-only
+    // machine that is an unrecoverable brick. Datasheet conversion is <~50 ms.
+    const uint64_t begin_deadline = esp_timer_get_time() + 200000ull;  // 200 ms
+    while (!isSampleReady()) {
+        if (esp_timer_get_time() >= begin_deadline) {
+            return false;
+        }
+    }
 
     auto sample = readSample();
     return sample.is_valid;
@@ -67,15 +75,17 @@ bool PressureTransducer::isSampleReady() {
     }
 }
 
-pressure_sample_t PressureTransducer::readSample() {
-    pressure_sample_t sample = {0};
+PressureSensor::Sample PressureTransducer::readSample() {
+    PressureSensor::Sample sample = {0};
     uint8_t buf[5];
 
     if (readRegister(REGISTER_PRESSURE_VALUE, buf, sizeof(buf)))
     {
-        int raw_pressure = (buf[0] << 16) | (buf[1] << 8) | buf[2];
-        if (raw_pressure > 0x800000)
+        int32_t raw_pressure = (buf[0] << 16) | (buf[1] << 8) | buf[2];
+        if (raw_pressure >= 0x800000)
             raw_pressure -= 0x1000000;
+
+        sample.raw_pressure_counts = raw_pressure;
 
         // 120 * 1000 = 20 bits
         // 24 bits + 20 bits + 1 sign bit = 44 bits total required for integer math to work.
@@ -85,6 +95,7 @@ pressure_sample_t PressureTransducer::readSample() {
         int16_t raw_temperature = (buf[3] << 8) | buf[4];
         sample.temperature = (((int32_t)raw_temperature * 1000) >> 8);
 
+        sample.read_timestamp_us = esp_timer_get_time();
         sample.is_valid = true;
     }
 

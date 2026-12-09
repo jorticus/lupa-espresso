@@ -1,0 +1,27 @@
+{
+  "model": "lupa-cascade-validation-v1",
+  "pressure_axis": "sensor-scaled absolute; unverified without an independent gauge",
+  "pump_map": {
+    "A": 5.02,
+    "B": 1.64,
+    "qcap0": 7.26,
+    "qcap_slope": 0.31,
+    "pwm_hz": 15.0,
+    "mains_hz": 50.0,
+    "half_cycles_per_period": 7
+  },
+  "compliance": {
+    "floor_ml_bar": 0.19,
+    "air_ml_bar": 0.3,
+    "tau_s": 2.5
+  },
+  "hydraulics": {
+    "opv_bar": 11.0,
+    "catastrophic_backstop_bar": 11.5
+  },
+  "measurement": {
+    "pressure_sigma_bar": 0.03,
+    "flow_sigma_ml_s": 1.3,
+    "nominal_control_dt_s": 0.1
+  }
+}

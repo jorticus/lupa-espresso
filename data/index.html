@@ -77,6 +77,24 @@
             background: #fff45a96;
             border: 1px solid #ffffff77;
         }
+        /* Live shot-quality verdict colours */
+        .verdict-good { background: #26a30096; border: 1px solid #ffffff77; }
+        .verdict-warn { background: #d37f02cc; border: 1px solid #ffffff77; }
+        .verdict-bad  { background: #d11e1ecc; border: 1px solid #ffffff77; }
+        .verdict-idle { background: #2d2d2d66; border: 1px solid #2d2d2d; }
+        /* Prominent on-chart anomaly banner (channeling / puck collapse) */
+        .chart-alert {
+            position: absolute;
+            top: 14px; left: 50%; transform: translateX(-50%);
+            z-index: 10; pointer-events: none;
+            text-align: center; letter-spacing: 1px;
+            font-size: 28px; font-weight: 800;
+            padding: 8px 24px; border-radius: 12px;
+            box-shadow: 0 2px 14px #000a;
+        }
+        .alert-channeling { background: #d11e1e; color: #fff; animation: alertpulse 0.8s ease-in-out infinite; }
+        .alert-collapse   { background: #8e0e0e; color: #fff; border: 2px solid #ffd24d; animation: alertpulse 0.55s ease-in-out infinite; }
+        @keyframes alertpulse { 0%,100% { opacity: 1; } 50% { opacity: 0.4; } }
         #lbl_state {
             min-width: 5em;
         }
@@ -104,25 +122,31 @@
             <div style="min-width:100px"><h3>PRESSURE</h3><span id="lbl_pressure">-</span></div>
             <div style="min-width:88px"><h3>FLOW</h3><span id="lbl_flow">-</span></div>
             <div style="min-width:78px"><h3>VOLUME</h3><span id="lbl_volume">-</span></div>
-            <div style="min-width:40px"><h3>DEV</h3><span id="lbl_deviation">-</span></div>
-            <div style="min-width:40px"><h3>EFF</h3><span id="lbl_effort">-</span></div>
-            <div style="min-width:40px"><h3>CON</h3><span id="lbl_conductance">-</span></div>
+            <div style="min-width:70px"><h3>TARGET</h3><span id="lbl_target">-</span></div>
+            <div style="min-width:64px"><h3>ERROR</h3><span id="lbl_error">-</span></div>
+            <div style="min-width:52px"><h3>DUTY</h3><span id="lbl_duty">-</span></div>
+            <div style="min-width:96px"><h3>PUCK</h3><span id="lbl_puck">-</span></div>
+            <div><h3>SHOT</h3><span class="panel verdict-idle" id="lbl_shot" style="min-width:8em">-</span></div>
         </div>
         <h2>☕ LUPA Espresso</h2>
     </div>
 
 
-    <div id="chart1" style="width:100%; height:50vh;"></div>
+    <div style="position:relative; width:100%; height:50vh;">
+        <div id="chart1" style="width:100%; height:100%;"></div>
+        <div id="lbl_anomaly" class="chart-alert" style="display:none"></div>
+    </div>
 
     <div>
         <div class="header-controls" >
             <div><span class="panel" id="lbl_boiler_indicator"></span></div>
             <div><h3>POWER</h3><span id="lbl_boiler_power">-</span></div>
-            <div><h3>HX TEMPERATURE</h3><span id="lbl_boiler_temp">-</span></div>
-            <div><h3>HX DELTA</h3><span id="lbl_boiler_temp_delta">-</span></div>
+            <div><h3>RTD1 / HX</h3><span id="lbl_hx_temp">-</span></div>
+            <div><h3>RTD2 / BOILER</h3><span id="lbl_steam_boiler_temp">-</span></div>
+            <div><h3>BOILER-HX DELTA</h3><span id="lbl_boiler_temp_delta">-</span></div>
             <div><h3>ESTIMATED</h3><span id="lbl_boiler_temp_est">-</span></div>
         </div>
-        <h2 style="padding-left:20px">Boiler</h2>
+        <h2 style="padding-left:20px">Thermal</h2>
     </div>
     <div id="chart2" style="width:100%; height:200px;"></div>
 
@@ -151,14 +175,14 @@
             'Ready',
             'Fault',
             'Brewing',
-            'PostBrew',
-            'FirmwareUpdate',
+            'Post Brew',
+            'Updating',
             'Sleep',
             'Tuning',
-            'FillTank',
-            'StabilizePressure',
-            'SensorTest',
-            'UiTest'
+            'Filling',
+            'Stabilizing',
+            'Test',
+            'Test',
         ];
 
         const gridColor = '#222';
@@ -232,12 +256,15 @@
                 },
                 y_score: {
                     range: [0.0, 1.0],
+                },
+                y_cond: {
+                    range: [0.0, 1.0],   // conductance G (mL/s/bar); own scale -> uses full chart height
                 }
             },
             axes: [
                 { ...axesOptions, grid: { show: false } },
                 { ...axesOptions, show: true, label: "Pressure", scale: 'y_pressure', size: 20, gap: 0 },
-                // { ...axesOptions, grid: { show: false }, show: true, label: "Flow Rate", scale: 'y_flow', size: 20, gap: 0 },
+                { ...axesOptions, show: true, side: 1, label: "Flow (mL/s)", scale: 'y_flow', size: 20, gap: 0, grid: { show: false } },
                 // { ...axesOptions, show: true, label: "Score", },
             ],
             series: [
@@ -268,25 +295,27 @@
                 },
 
                 {
-                    label: 'Eff',
-                    stroke: '#999',
+                    label: 'Ref',
+                    stroke: '#e08a00',
+                    value: (self, rawValue) => rawValue == null ? '' : rawValue.toFixed(1) + ' Bar',
                     points: { show: false },
-                    dash: [3, 2],
+                    scale: 'y_pressure'
+                },
+                {
+                    label: 'Duty',
+                    stroke: '#c39bd3',
+                    value: (self, rawValue) => rawValue == null ? '' : (rawValue * 100).toFixed(0) + ' %',
+                    points: { show: false },
+                    dash: [4, 3],
                     scale: 'y_score'
                 },
                 {
-                    label: 'Con',
-                    stroke: '#999',
+                    label: 'Conductance G',
+                    stroke: '#2ee6c8',
+                    value: (self, rawValue) => rawValue == null ? '' : rawValue.toFixed(3) + ' mL/s/bar',
                     points: { show: false },
-                    dash: [3, 2],
-                    scale: 'y_score'
-                },
-                {
-                    label: 'dP',
-                    stroke: '#fffc5c',
-                    points: { show: false },
-                    dash: [3, 2],
-                    scale: 'y_score'
+                    width: 2,
+                    scale: 'y_cond'
                 },
             ],
         };
@@ -383,13 +412,11 @@
             {
                 data1[0].push(time1);
                 data1[1].push(response.p1);
-
-                data1[2].push(response.flow * 10.0);
+                data1[2].push(response.flow);
                 data1[3].push(response.setpoint);
-
-                data1[4].push(response.effort);
-                data1[5].push(response.conductance);
-                data1[6].push(response.dP + 0.5);
+                data1[4].push(response.ref);
+                data1[5].push(response.duty);
+                data1[6].push(response.g_hat);
 
                 chart1.setData(data1);
 
@@ -440,6 +467,85 @@
         window.addEventListener('load', () => setTimeout(resizeCharts, 100));
 
         var state = null;
+
+        // ---- Live shot evaluation -------------------------------------------------
+        // Derives real-time quality/abnormality signals from the adaptive control loop.
+        // Thresholds mirror the firmware (BrewControl.cpp): channeling q > 1.8*G*P + 1.5,
+        // pump saturation duty >= 0.98, puck collapse dP/dt < -3 bar/s. Puck "integrity"
+        // follows the documented ratio G_baseline/(G+eps): 1.0 normal, <0.7 channeling,
+        // <0.4 collapse, >1.2 choking/swelling. Pressure is uncalibrated-absolute and
+        // flow is gravimetrically calibrated, so absolute PUCK thresholds are heuristic.
+        const evalState = {
+            pPrev: null, tPrev: null, dPdt: 0,
+            gBaseline: 0, gBaseInit: false,
+            score: 1.0,
+        };
+
+        function evaluateShot(pkt) {
+            const p = pkt.p1, q = pkt.flow, cmd = pkt.setpoint;
+            const g = pkt.g_hat, duty = pkt.duty;
+            const phase = pkt.phase;                 // 'idle' | 'fill' | 'regulate'
+            const brewing = !!(pkt.pull || pkt.brew);
+            const regulating = phase === 'regulate';
+            const filling = phase === 'fill';
+            const err = cmd - p;
+
+            // Filtered pressure rate (bar/s) for collapse detection.
+            const now = performance.now() / 1000.0;
+            if (evalState.pPrev !== null) {
+                const dt = now - evalState.tPrev;
+                if (dt > 0.02) {
+                    const raw = (p - evalState.pPrev) / dt;
+                    evalState.dPdt = 0.7 * evalState.dPdt + 0.3 * raw;
+                    evalState.pPrev = p; evalState.tPrev = now;
+                }
+            } else { evalState.pPrev = p; evalState.tPrev = now; }
+
+            // Reset per-shot learning between brews.
+            if (!brewing) {
+                evalState.gBaseInit = false; evalState.gBaseline = 0;
+                evalState.score = 1.0; evalState.dPdt = 0;
+            }
+
+            // Abnormality flags (only meaningful while regulating).
+            const saturated  = duty >= 0.98;
+            const channeling = regulating && p > 2.0 && g > 0 && q > (1.8 * g * p + 1.5);
+            const noflow     = regulating && duty > 0.5 && q < 0.3 && p > 2.0;
+            const collapse   = regulating && evalState.dPdt < -3.0;
+
+            // Track a baseline puck conductance while cleanly regulating -> integrity ratio.
+            if (regulating && Math.abs(err) < 0.5 && !channeling && g > 0) {
+                if (!evalState.gBaseInit) { evalState.gBaseline = g; evalState.gBaseInit = true; }
+                else evalState.gBaseline = 0.98 * evalState.gBaseline + 0.02 * g;
+            }
+            let integrity = null;
+            if (evalState.gBaseInit && g > 0)
+                integrity = Math.min(2.0, evalState.gBaseline / (g + 1e-3));
+
+            // Regulation quality score (EMA of tracking accuracy).
+            if (regulating) {
+                const inst = Math.max(0, Math.min(1, 1 - Math.abs(err) / 2.0));
+                evalState.score = 0.9 * evalState.score + 0.1 * inst;
+            }
+
+            // Verdict (highest-priority condition wins).
+            let verdict, cls;
+            if (!brewing)                          { verdict = 'IDLE';         cls = 'verdict-idle'; }
+            else if (filling)                      { verdict = 'PREINFUSE';    cls = 'verdict-idle'; }
+            else if (collapse)                     { verdict = 'PUCK COLLAPSE';cls = 'verdict-bad'; }
+            else if (channeling)                   { verdict = 'CHANNELING';   cls = 'verdict-bad'; }
+            else if (noflow)                       { verdict = 'NO FLOW';      cls = 'verdict-bad'; }
+            else if (saturated && p < cmd - 1.5)   { verdict = q > 4.0 ? 'TOO COARSE' : 'PUMP SATURATED'; cls = 'verdict-warn'; }
+            else if (regulating && Math.abs(err) < 0.5 && cmd > 4.0 && q < 1.0 && g > 0 && g < 0.8)
+                                                   { verdict = 'TOO FINE';     cls = 'verdict-warn'; }
+            else if (Math.abs(err) < 0.4)          { verdict = 'ON TARGET';    cls = 'verdict-good'; }
+            else if (Math.abs(err) < 1.2)          { verdict = 'TRACKING';     cls = 'verdict-warn'; }
+            else                                   { verdict = 'OFF TARGET';   cls = 'verdict-warn'; }
+
+            return { err, brewing, phase, score: evalState.score, integrity, verdict, cls,
+                     channeling, collapse, noflow, saturated };
+        }
+
         function updateUi(response) {
             if (response.state != state) {
                 state = response.state;
@@ -451,29 +557,67 @@
             lbl_pressure.innerText  = response.p1.toFixed(2) + ' Bar';
             lbl_flow.innerText      = response.flow.toFixed(2) + ' mL/s';
             lbl_volume.innerText    = response.vol.toFixed(2) + ' mL';
-            lbl_deviation.innerText    = response.deviation.toFixed(2);
-            lbl_effort.innerText       = response.effort.toFixed(2);
-            lbl_conductance.innerText  = response.conductance.toFixed(2);
+
+            // New adaptive-loop signals (replace the old DEV/EFF/CON metrics).
+            const ev = evaluateShot(response);
+            const cmd = response.setpoint;
+            lbl_target.innerText = (cmd > 0.05 ? cmd.toFixed(1) + ' Bar' : '-');
+            lbl_error.innerText  = (ev.brewing ? (ev.err >= 0 ? '+' : '') + ev.err.toFixed(2) : '-');
+            lbl_error.style.color = ev.brewing ? (Math.abs(ev.err) < 0.4 ? '#8fd14f'
+                                   : (Math.abs(ev.err) < 1.2 ? '#f0c040' : '#e06a6a')) : '#fff';
+            lbl_duty.innerText   = (response.duty * 100).toFixed(0) + ' %';
+            lbl_puck.innerText   = (response.g_hat > 0 ? response.g_hat.toFixed(2) + ' mL/s/bar' : '-')
+                                   + (ev.integrity != null ? '  (' + (ev.integrity * 100).toFixed(0) + '%)' : '');
+            lbl_shot.innerText   = ev.verdict + (ev.brewing && ev.phase === 'regulate' ? '  ' + (ev.score * 100).toFixed(0) + '%' : '');
+            lbl_shot.className    = 'panel ' + ev.cls;
+
+            // Prominent on-chart anomaly banner: light up ONLY when the loop detects an abnormal
+            // puck condition (collapse takes priority over channeling). Mirrors the verdict flags.
+            const alertEl = document.getElementById('lbl_anomaly');
+            if (ev.collapse) {
+                alertEl.style.display = 'block';
+                alertEl.className = 'chart-alert alert-collapse';
+                alertEl.innerText = '\u26A0 PUCK COLLAPSE';
+            } else if (ev.channeling) {
+                alertEl.style.display = 'block';
+                alertEl.className = 'chart-alert alert-channeling';
+                alertEl.innerText = '\u26A0 CHANNELING';
+            } else {
+                alertEl.style.display = 'none';
+            }
 
             lbl_boiler_power.innerText = response.b_pwr.toFixed(0) + ' W';
             lbl_boiler_indicator.className = (response.b_on) ? 'panel indicator-on' : 'panel';
 
-            lbl_boiler_temp.innerText = response.t1.toFixed(1) + ' °C';
+            lbl_hx_temp.innerText = response.t1.toFixed(1) + ' °C';
+            lbl_steam_boiler_temp.innerText = response.t2.toFixed(1) + ' °C';
             lbl_boiler_temp_est.innerText = (response.t1 > 100) ? (response.t3.toFixed(1) + ' °C') : '-';
             lbl_boiler_temp_delta.innerText = (response.t2 - response.t1).toFixed(1) + ' °C'
 
             lbl_heap.innerText = response.mem + 'KB';
+
+
+            /// Analysis...
+            // 1. Measure of difference between target and actual pressure -> e(P)
+            //    If |e(P)| > 5 bar -> Preinfusing
+            //    If |e(P)| > 2 bar -> not regulated
+            // 2. Measure of control output:
+            //    If u > 0.95 -> Not regulating / too loose (control loop is trying to drive but can't reach target)
+            //    If u < min duty  -> Too restrictive (control loop wants to deactivate but can't drop output)
         }
 
         function parseSensorPacket(arrayBuffer) {
-            const EXPECTED_SIZE = 53; // uint8 + 11 floats + 3 uint8 + uint32 = 53 bytes
-            if (arrayBuffer.byteLength < EXPECTED_SIZE) {
-                throw new Error(`packet too small (${arrayBuffer.byteLength})`);
+            const EXPECTED_SIZE = 92; // must match sizeof(SensorPacket) in WebSrv.cpp (schema v2: 74 + 18)
+            if (arrayBuffer.byteLength !== EXPECTED_SIZE) {
+                throw new Error(`unexpected sensor packet size (${arrayBuffer.byteLength})`);
             }
 
             const dv = new DataView(arrayBuffer);
             let off = 0;
-            const version   = dv.getUint8(off); off += 1;
+            const packetType = dv.getUint8(off); off += 1;
+            if (packetType !== 1) {
+                throw new Error(`unexpected packet type (${packetType})`);
+            }
             const t1        = dv.getFloat32(off, true); off += 4;
             const t2        = dv.getFloat32(off, true); off += 4;
             const t3        = dv.getFloat32(off, true); off += 4;
@@ -496,9 +640,16 @@
             const pull      = dv.getUint8(off) !== 0; off += 1;
             const brew      = dv.getUint8(off) !== 0; off += 1;
             const mem       = dv.getUint32(off, true); off += 4;
+            // schema v2: adaptive controller internals
+            const ref       = dv.getFloat32(off, true); off += 4;
+            const c_hat     = dv.getFloat32(off, true); off += 4;
+            const g_hat     = dv.getFloat32(off, true); off += 4;
+            const duty      = dv.getFloat32(off, true); off += 4;
+            const phase     = dv.getUint8(off); off += 1;
+            const submode   = dv.getUint8(off); off += 1;
 
             return {
-                version,
+                packetType,
                 t1,
                 t2,
                 t3,
@@ -517,10 +668,16 @@
                 t_sp,
                 b_pwr,
                 b_on,
-                "state": MachineState[state],
+                "state": MachineState[state] ?? `Unknown (${state})`,
                 pull,
                 brew,
-                mem
+                mem,
+                ref,
+                c_hat,
+                g_hat,
+                duty,
+                "phase": ["idle","fill","regulate"][phase] ?? phase,
+                "submode": submode ? "flow" : "pressure"
             };
         }
 
@@ -541,10 +698,14 @@
         }
 
         function onMessage(event) {
-            const pkt = parseSensorPacket(event.data);
-            updateUi(pkt);
-            updateChart1(pkt);
-            updateChart2(pkt);
+            try {
+                const pkt = parseSensorPacket(event.data);
+                updateUi(pkt);
+                updateChart1(pkt);
+                updateChart2(pkt);
+            } catch (error) {
+                console.error(error);
+            }
         }
 
         function onClose(event) {
