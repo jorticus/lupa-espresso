@@ -193,7 +193,6 @@ void processControlLoop()
     static int tuning_phase = 0;
 
     if (!SensorSampler::isHxTemperatureValid() ||
-        IO::isWaterTankLow() || 
         IO::isBoilerTankLow() ||
         (operating_profile == BoilerProfile::Off))
     {

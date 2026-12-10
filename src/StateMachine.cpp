@@ -39,6 +39,7 @@ static unsigned long t_idle_start = 0;
 static unsigned long t_error_start = 0;
 static unsigned long t_steam_start = 0;
 static bool power_state = true;
+static bool s_fillCycleActive = false;
 
 static const char* const UiState_Str[] = {
     "Off",
@@ -162,11 +163,6 @@ void setPowerControl(bool pwr)
 /// @brief Detect faults and enter a faulted state if needed
 bool detectFaults()
 {
-    if (IO::isWaterTankLow()) {
-        setUiFaultLocked(FaultState::LowWater, nullptr);
-        setUiStateLocked(MachineState::Fault);
-        return true;
-    }
     return false;
 }
 
@@ -307,16 +303,28 @@ bool isPostBrewTimeoutElapsed() {
 
 void beginFillTankCycle()
 {
-    Debug.println("Boiler tank is low, activating fill cycle\n");
+    if (IO::isWaterTankLow()) {
+        stopFillTankCycle();
+        return;
+    }
 
+    if (s_fillCycleActive) {
+        return;
+    }
+
+    Debug.println("Boiler tank is low, activating fill cycle\n");
     IO::setWaterFillSolenoid(true);
     IO::setPump(true);
+    s_fillCycleActive = true;
 }
 
 void stopFillTankCycle()
 {
-    IO::setPump(false);
-    IO::setWaterFillSolenoid(false);
+    if (s_fillCycleActive) {
+        IO::setPump(false);
+        IO::setWaterFillSolenoid(false);
+        s_fillCycleActive = false;
+    }
 }
 
 /// @brief One time trigger on state transition
@@ -592,8 +600,6 @@ void processState()
         case MachineState::FillTank:
             // This state is entered when we need to fill the boiler tank.
             // Brewing is not allowed during this time.
-            if (detectFaults()) break;
-
             if (!IO::isBoilerTankLow()) {
                 // Boiler tank is now full.
                 // Go to preheat in case we are still preheating,
@@ -601,6 +607,10 @@ void processState()
                 setUiStateLocked(MachineState::Preheat);
 
                 stopFillTankCycle();
+            } else if (IO::isWaterTankLow()) {
+                stopFillTankCycle();
+            } else {
+                beginFillTankCycle();
             }
             break;
     }

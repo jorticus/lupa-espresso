@@ -562,11 +562,12 @@ void setHeat(bool en) {
 
 void setPump(bool en) {
 #if CONFIG_ENABLE_PRESSURE_PROFILING
-    setPumpDuty(en ? 1.0f : 0.0f);
+    setPumpDuty((en && !isWaterTankLow()) ? 1.0f : 0.0f);
 #else
-    digitalWrite(PIN_OUT_PUMP, en);
+    const bool pump_en = en && !isWaterTankLow();
+    digitalWrite(PIN_OUT_PUMP, pump_en);
     portENTER_CRITICAL(&s_outputMux);
-    s_pumpRequested = en ? 1.0f : 0.0f;
+    s_pumpRequested = pump_en ? 1.0f : 0.0f;
     s_pumpApplied = s_pumpRequested;
     s_outputApplicationTimestampUs = esp_timer_get_time();
     s_isFailsafeTriggered = false;
@@ -576,6 +577,9 @@ void setPump(bool en) {
 
 void setPumpDuty(float duty) {
 #if CONFIG_ENABLE_PRESSURE_PROFILING
+    if (isWaterTankLow()) {
+        duty = 0.0f;
+    }
     const float requested_duty = duty;
     if (duty < 0.0f) {
         duty = 0.0f;
