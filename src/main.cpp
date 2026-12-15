@@ -51,6 +51,7 @@ PressureTransducer  pressure(PRESSURE_FULL_SCALE);
 static TaskHandle_t task_core;
 static TaskHandle_t task_network;
 static TaskHandle_t task_ui;
+static TaskHandle_t task_brew_control;
 static TaskHandle_t task_display;
 
 static bool s_failsafe = true;
@@ -171,6 +172,20 @@ void taskCoreFunc(void* ctx) {
 }
 
 /**
+ * Brew Control Loop Task (CORE 1, PRIORITY 4) HIGH PRIORITY
+ * Highest priority loop to ensure strict timing of the control loop.
+ */
+void taskControlLoopFunc(void* ctx) {
+    Debug.println("Control Loop Task Started");
+
+    while (true) {
+        vTaskDelay(1 / portTICK_PERIOD_MS);
+        BrewControl::processControlLoop();
+    }
+}
+
+
+/**
  * Render Task (CORE 1, PRIORITY 1)
  * Handles rendering of UI.
  * Must be low priority so other tasks can preempt it.
@@ -194,6 +209,10 @@ void initSystem() {
 
     IO::initPwm();
     //HomeAssistant::init();
+
+#if defined(LUPA_V2)
+    spi2.begin(MAX_SCLK, MAX_MISO, MAX_MOSI);
+#endif
 
 #if CONFIG_ENABLE_CONTROL_API
     Capture::initialize();
@@ -227,9 +246,20 @@ void initSystem() {
 #endif
 
     Serial.println("Start tasks");
-    xTaskCreatePinnedToCore(taskCoreFunc,     "CoreTask", 3*1024, nullptr, TASK_PRIORITY_CORE,      &task_core,    CORE1);
-    xTaskCreatePinnedToCore(taskNetworkFunc,  "NetTask",  4*1024, nullptr, TASK_PRIORITY_NETWORK,   &task_network, CORE1);
-    xTaskCreatePinnedToCore(taskRenderUiFunc, "UiTask",   3*1024, nullptr, TASK_PRIORITY_UI,        &task_ui,      CORE1);
+    if (xTaskCreatePinnedToCore(taskCoreFunc,     "CoreTask", 3*1024, nullptr, TASK_PRIORITY_CORE,      &task_core,    CORE1) != pdPASS) {
+        Debug.println("ERROR: Could not create Core Task");
+    }
+    if (xTaskCreatePinnedToCore(taskNetworkFunc,  "NetTask",  4*1024, nullptr, TASK_PRIORITY_NETWORK,   &task_network, CORE1) != pdPASS) {
+        Debug.println("ERROR: Could not create Network Task");
+    }
+    if (xTaskCreatePinnedToCore(taskRenderUiFunc, "UiTask",   3*1024, nullptr, TASK_PRIORITY_UI,        &task_ui,      CORE1) != pdPASS) {
+        Debug.println("ERROR: Could not create UI Task");
+    }
+    if (xTaskCreatePinnedToCore(taskControlLoopFunc, "BrewControl",   3*1024, nullptr, TASK_PRIORITY_BREW_CONTROL,        &task_brew_control,      CORE1) != pdPASS) {
+        Debug.println("ERROR: Could not create BrewControl task");
+    }
+
+    SensorSampler::start();
 
     Serial.println("System init done");
 }

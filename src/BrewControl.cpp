@@ -468,9 +468,7 @@ static void recordControlTick(
     }
 }
 
-static void controlLoopTask(void* pv) {
-    (void)pv;
-    while (true) {
+void processControlLoop() {
         const uint32_t pending_ticks = ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
         ControlTickInput input = {};
         input.start_us = esp_timer_get_time();
@@ -488,7 +486,7 @@ static void controlLoopTask(void* pv) {
             s_runtime.observation.active = false;
             s_runtime.observation.overrun_total = overrun_total;
             portEXIT_CRITICAL(&s_runtime.observation_mux);
-            continue;
+            return;
         }
 
         input.now_ms = millis();
@@ -525,7 +523,7 @@ static void controlLoopTask(void* pv) {
             s_runtime.observation.active = false;
             s_runtime.observation.overrun_total = overrun_total;
             portEXIT_CRITICAL(&s_runtime.observation_mux);
-            continue;
+            return;
         }
         s_runtime.invalid_pressure_ticks = 0;
 
@@ -562,7 +560,6 @@ static void controlLoopTask(void* pv) {
             input,
             esp_timer_get_time(),
             regulation);
-    }
 }
 
 static void selectProfile(BrewProfile profile) {
@@ -805,16 +802,7 @@ ControlObservation getControlObservation() {
 
 void initControlLoop()
 {
-    // Note: Task must be high priority since we must make the sampling intervals
-    xTaskCreatePinnedToCore(
-        controlLoopTask,
-        "BrewControl",
-        3 * 1024,
-        nullptr,
-        TASK_PRIORITY_BREW_CONTROL,
-        &s_runtime.task,
-        CORE1);
-
+    s_runtime.task = xTaskGetCurrentTaskHandle();
 }
 
 }

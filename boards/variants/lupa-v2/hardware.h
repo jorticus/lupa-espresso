@@ -74,6 +74,9 @@
 //
 
 #define MAX_RDY     5
+#define MAX_SCLK    16
+#define MAX_MISO    15
+#define MAX_MOSI    7
 
 #define MAX1_CS     4
 #define MAX2_CS     6

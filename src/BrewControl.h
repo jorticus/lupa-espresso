@@ -121,4 +121,7 @@ namespace BrewControl {
 
     /// @brief Summary of the most recent completed shot (for Home Assistant barista sensors).
     ShotSummary getLastShotSummary();
+
+    /// @brief Run a tick of the control loop
+    void processControlLoop();
 }
