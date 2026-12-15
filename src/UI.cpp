@@ -475,24 +475,24 @@ void renderRight(GfxCanvas& gfx) {
     unsigned long t = millis();
     const char* status_str = nullptr;
 
-    // Pulse animation
-    ring_w = ring_w_min + 10 + (sinf((t * 0.1f) * deg2rad + PI) * 5.0f);
-
     // Render UI elements for the current state
     switch (s_uiSnapshot.machine_state) {
         case MachineState::Off:
             break;
 
         case MachineState::Init:
+            ring_w = ring_w_min + 10 + (sinf((t * 0.1f) * deg2rad + PI) * 5.0f);
             uiRenderStatusRing(gfx, "INIT", TFT_BLUE, ring_w);
             break;
 
         case MachineState::Tuning:
+            ring_w = ring_w_min + 10 + (sinf((t * 0.1f) * deg2rad + PI) * 5.0f);
             uiRenderStatusRing(gfx, "TUNING", TFT_GREENYELLOW, ring_w);
             break;
 
         case MachineState::Preheat:
             // Pulse animation
+            ring_w = ring_w_min + 10 + (sinf((t * 0.1f) * deg2rad + PI) * 5.0f);
             uiRenderStatusRing(gfx, "WARMING UP", TFT_ORANGERED, ring_w);
             break;
 
@@ -534,10 +534,12 @@ void renderRight(GfxCanvas& gfx) {
         case MachineState::StabilizePressure:
             // uiRenderPressureGauge(gfx);
             // uiRenderFlowGauge(gfx);
+            ring_w = ring_w_min + 10 + (sinf((t * 0.1f) * deg2rad + PI) * 5.0f);
             uiRenderStatusRing(gfx, "STABILIZING", TFT_YELLOW, ring_w);
             break;
 
         case MachineState::Sleep:
+            ring_w = ring_w_min + 10 + (sinf((t * 0.1f) * deg2rad + PI) * 5.0f);
             uiRenderStatusRing(gfx, "ZzZz", TFT_DARKCYAN, ring_w);
             break;
     }

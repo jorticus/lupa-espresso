@@ -64,13 +64,14 @@ static void uiRenderGraph(GfxCanvas& gfx, const ValueArray<T,N>& samples, float 
 
     int32_t last_x = -1;
     int32_t last_y = -1;
+    const float inv_range = 1.0f / (max_value - min_value);
     for (int i = start; i < samples.size(); i++) {
         auto sample = samples.get(i);
 
         if (sample < min_value) sample = min_value;
         else if (sample > max_value) sample = max_value;
 
-        int32_t offset = (((sample - min_value) / (max_value - min_value)) * h * 2);
+        int32_t offset = ((sample - min_value) * inv_range * h * 2);
         int32_t yy = y + h - offset;
         int32_t d = last_y - yy;
         if ((last_y != -1) && (d > 1 || d < -1)) {

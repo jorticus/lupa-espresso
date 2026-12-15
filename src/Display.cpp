@@ -81,8 +81,12 @@ void tftClearCanvas() {
 }
 
 void tftUpdateDisplay(ActiveBuffer activeBuffer) {
+#if defined(LUPA_V1)
+    // V1 only: MAX31865 shares the HSPI bus with the TFT (see main.cpp).
+    // V2 puts the MAX31865 on its own VSPI bus, so these CS writes are omitted.
     digitalWrite(MAX1_CS, HIGH);
     digitalWrite(MAX2_CS, HIGH);
+#endif
 
 #ifdef ENABLE_DISPLAY
 #ifdef DUAL_BUFFERS
