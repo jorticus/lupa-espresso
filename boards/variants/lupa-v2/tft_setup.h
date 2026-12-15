@@ -7,17 +7,17 @@
 #define TFT_WIDTH 240
 #define TFT_HEIGHT 240
 
-#define TFT_MOSI 2 // "SDA"
-#define TFT_MISO 42
-#define TFT_SCLK 1 // "SCL"
+#define TFT_MOSI 11 // "SDA"
+#define TFT_MISO -1
+#define TFT_SCLK 12 // "SCL"
 #define TFT_CS  -1
-#define TFT_DC  41
-#define TFT_RST 40
-#define TFT_BL  6
+#define TFT_DC  14
+#define TFT_RST -1
+#define TFT_BL  1
 // #define TFT_BACKLIGHT_ON HIGH
 
-#define TFT_CS_LEFT 7  // TODO
-#define TFT_CS_RIGHT 39  // TODO
+#define TFT_CS_LEFT 10
+#define TFT_CS_RIGHT 9
 
 
 #define LOAD_GLCD   // Font 1. Original Adafruit 8 pixel font needs ~1820 bytes in FLASH
