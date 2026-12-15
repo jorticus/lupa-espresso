@@ -33,16 +33,39 @@ extern SPIClass spi;  // HSPI (TFT)
 extern SPIClass spi2; // VSPI
 #endif
 
+#if defined(CONFIG_IDF_TARGET_ESP32S3)
+
+// ESP32-S3 uses a single-GPIO RC AC-conductance sensor on PIN_IN_WATER_FULL
+// (GPIO2) instead of the (non-working) touch peripheral.
+// External circuit: 3V3 -- Rpu(1M) -- GPIO2 -- Rs(100k) -- Cs(100nF) --
+// bare probe -- water -- boiler/GND. The pin is driven LOW to discharge Cs
+// (zero DC bias across the water), then released high-Z (INPUT) and sampled:
+//   Dry probe (boiler low)  => high voltage (~3.3 V), only stray capacitance.
+//   Wet probe (boiler full) => low voltage (~0.5-0.8 V), Cs charges through
+//                              the water resistance via the probe.
+// Initial placeholder thresholds (millivolts), to be calibrated from the
+// serial "Boiler Level Sensor" logs on the real machine.
+const uint32_t water_threshold_full_mv = 1200;  // mV BELOW/AT this => boiler full
+const uint32_t water_threshold_low_mv = 2500;   // mV ABOVE/AT this => boiler low
+#else
 // Reading is typically 0 when water is filled,
 // and ~500 when it needs filling
 const touch_value_t water_threshold_high = 20;
 const touch_value_t water_threshold_low = 10;
+#endif
 
 static bool s_isPwmInitialized = false;
 static bool  s_isHeaterOn = false;
 static float s_heaterPower = 0.0;
 static bool  s_waterLow = false;
 static bool  s_boilerLowRaw = false;
+#if defined(CONFIG_IDF_TARGET_ESP32S3)
+// Non-blocking RC conductance sensor state (S3).
+static unsigned long s_rcCycleTs = 0;      // start time of last 500 ms cycle
+static unsigned long s_rcPhaseTs = 0;      // timestamp of current phase entry
+static uint8_t s_rcPhase = 0;              // 0 = idle, 1 = discharge, 2 = settle/read
+static unsigned long s_rcFillCounter = 0;  // debounce sample counter
+#endif
 static unsigned long s_boilerInterval = 0;
 static bool s_isFailsafeTriggered = false;
 static float s_pumpRequested = 0.0f;
@@ -229,11 +252,19 @@ void initPwm() {
     }
 
 #ifdef USE_WATERLEVEL
+#if defined(CONFIG_IDF_TARGET_ESP32S3)
+    // S3: single-GPIO RC AC-conductance sensor on PIN_IN_WATER_FULL (GPIO2).
+    // External circuit: 3V3 -- Rpu(1M) -- GPIO2 -- Rs(100k) -- Cs(100nF) --
+    // bare probe -- water -- boiler/GND. The touch peripheral is not usable
+    // here; leave the pin high-Z (INPUT, no internal pull-up) until sampled.
+    pinMode(PIN_IN_WATER_FULL, INPUT);
+#else
     // Initialize touch sensor input, used to detect boiler water level
     // https://github.com/ESP32DE/esp-iot-solution-1/blob/master/documents/touch_pad_solution/touch_sensor_design_en.md
     touchSetCycles(0xF000, 0xF000);
     touchRead(PIN_IN_WATER_FULL);
     touch_pad_set_fsm_mode(TOUCH_FSM_MODE_SW);
+#endif
 #endif
 
 
@@ -269,6 +300,95 @@ void initPwm() {
 }
 
 #ifdef USE_WATERLEVEL
+#if defined(CONFIG_IDF_TARGET_ESP32S3)
+void readWaterLevel() {
+    // ESP32-S3: single-GPIO RC AC-conductance sensor on PIN_IN_WATER_FULL.
+    // External circuit: 3V3 -- Rpu(1M) -- GPIO2 -- Rs(100k) -- Cs(100nF) --
+    // bare probe -- water -- boiler/GND.
+    // Non-blocking cycle every 500 ms:
+    //   1) Drive OUTPUT LOW for 100 ms to discharge Cs (zero DC bias).
+    //   2) Release to INPUT (high-Z, no internal pull-up; external Rpu) and
+    //      wait 10 ms.
+    //   3) Read ADC; the pin stays INPUT high-Z until the next cycle.
+    // Dry probe (boiler low) => high voltage (~3.3 V); wet probe (boiler full)
+    // => low voltage (~0.5-0.8 V).
+    const unsigned long now = millis();
+
+    switch (s_rcPhase) {
+        case 0: // Idle: start a new cycle every 500 ms
+            if ((now - s_rcCycleTs) <= 500) {
+                return;
+            }
+            s_rcCycleTs = now;
+            pinMode(PIN_IN_WATER_FULL, OUTPUT);
+            digitalWrite(PIN_IN_WATER_FULL, LOW);
+            s_rcPhase = 1;
+            s_rcPhaseTs = now;
+            return;
+
+        case 1: // Discharge Cs for 100 ms
+            if ((now - s_rcPhaseTs) < 100) {
+                return;
+            }
+            pinMode(PIN_IN_WATER_FULL, INPUT);
+            s_rcPhase = 2;
+            s_rcPhaseTs = now;
+            return;
+
+        case 2: // Settle 10 ms, then read
+        {
+            if ((now - s_rcPhaseTs) < 10) {
+                return;
+            }
+            s_rcPhase = 0;
+
+            const uint32_t mv = (uint32_t)analogReadMilliVolts(PIN_IN_WATER_FULL);
+            const uint32_t raw = (uint32_t)analogRead(PIN_IN_WATER_FULL);
+            Debug.printf("Boiler Level Sensor: %lu mV (raw %lu)\n",
+                         (unsigned long)mv, (unsigned long)raw);
+
+            if (mv >= water_threshold_low_mv) {
+                bool became_low = false;
+                portENTER_CRITICAL(&s_interlockMux);
+                s_boilerLowRaw = true;
+                if (s_rcFillCounter >= 5) {
+                    if (!s_waterLow) {
+                        became_low = true;
+                    }
+                    s_waterLow = true;
+                }
+                else {
+                    s_rcFillCounter++;
+                }
+                portEXIT_CRITICAL(&s_interlockMux);
+                if (became_low) {
+                    Debug.println("Boiler tank low");
+                }
+            }
+            else if (mv <= water_threshold_full_mv) {
+                s_rcFillCounter = 0;
+                bool became_full = false;
+                portENTER_CRITICAL(&s_interlockMux);
+                s_boilerLowRaw = false;
+                if (s_waterLow) {
+                    became_full = true;
+                }
+                s_waterLow = false;
+                portEXIT_CRITICAL(&s_interlockMux);
+                if (became_full) {
+                    Debug.println("Boiler tank okay");
+                }
+            }
+            // Dead band (full_mv < mv < low_mv): hold current state.
+            return;
+        }
+
+        default:
+            s_rcPhase = 0;
+            return;
+    }
+}
+#else
 void readWaterLevel() {
     // Detect the boiler water level using the touch peripheral
     static unsigned long t_last = 0;
@@ -356,10 +476,18 @@ void readWaterLevel() {
         }
     }
 }
+#endif // CONFIG_IDF_TARGET_ESP32S3
 
 void disableWaterLevel() {
     //Debug.println("Disable touch sampling");
     //touch_pad_filter_stop();
+#if defined(CONFIG_IDF_TARGET_ESP32S3)
+    // Leave the RC sensor pin high-Z (INPUT, no internal pull-up) and reset
+    // the phase state so the next readWaterLevel() starts a fresh cycle.
+    pinMode(PIN_IN_WATER_FULL, INPUT);
+    s_rcPhase = 0;
+    s_rcFillCounter = 0;
+#endif
     portENTER_CRITICAL(&s_interlockMux);
     s_boilerLowRaw = false;
     s_waterLow = false;
@@ -711,13 +839,8 @@ InterlockSnapshot getInterlockSnapshot() {
         .reservoir_debounce_valid = false,
         .boiler_low_raw = boiler_raw,
         .boiler_low_effective = boiler_effective,
-#if defined(LUPA_V1)
         .boiler_debounce_valid = true,
         .boiler_low_available = true,
-#else
-        .boiler_debounce_valid = false,
-        .boiler_low_available = false,
-#endif
         .lever_pulled = isLeverPulled(),
     };
 }
