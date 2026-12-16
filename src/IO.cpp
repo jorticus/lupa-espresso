@@ -94,10 +94,12 @@ static uint32_t s_heaterScheduledOnUs = 0;
 static portMUX_TYPE s_outputMux = portMUX_INITIALIZER_UNLOCKED;
 static portMUX_TYPE s_interlockMux = portMUX_INITIALIZER_UNLOCKED;
 
-// const float PUMP_DUTY_MIN = 67.0f * 256.0f;  // Depends on configured ledc frequency
-// const float PUMP_DUTY_MAX = 255.0f * 256.0f;
+// NOTE FOR ESP32-S3
+// https://esp32.com/viewtopic.php?t=32999
+const uint32_t PUMP_LEDC_FREQ = 15;
+const uint8_t  PUMP_LEDC_RESOLUTION = 14; // bits
 const uint32_t PUMP_DUTY_OFF = 0;
-const uint32_t PUMP_DUTY_ON = ((1<<14)-1);
+const uint32_t PUMP_DUTY_ON = ((1<<PUMP_LEDC_RESOLUTION)-2);
 
 const unsigned long HEATER_MIN_PERIOD = 100;
 const unsigned long HEATER_PERIOD = 5000;
@@ -231,7 +233,7 @@ bool initGpio() {
     return true;
 }
 
-void initPwm() {
+bool initPwm() {
     // This is separate from initGpio so the failsafe recovery code can detect failures in init here
     Debug.println("Initializing PWM");
 
@@ -246,7 +248,7 @@ void initPwm() {
         pinMode(PIN_OUT_PUMP, OUTPUT);
         digitalWrite(PIN_OUT_PUMP, LOW);
         s_isPwmInitialized = false;
-        return;
+        return false;
     }
 
 #ifdef USE_WATERLEVEL
@@ -282,19 +284,19 @@ void initPwm() {
     // SAFETY: verify the LEDC channel actually attached before marking
     // PWM initialized. If it fails, leave s_isPwmInitialized false so the pump stays gated OFF
     // (fail-safe) instead of driving an unattached channel with undefined hardware behavior.
-    const bool pump_attached =
-        ledcAttachChannel(PIN_OUT_PUMP, 15, 14, LEDC_CH_PUMP); // CH1 15Hz, Min duty 67
-    if (!pump_attached) {
+    // CH1 15Hz, Min duty 67
+    if (!ledcAttachChannel(PIN_OUT_PUMP, PUMP_LEDC_FREQ, PUMP_LEDC_RESOLUTION, LEDC_CH_PUMP)) {
         Debug.println("ERROR: pump LEDC attach failed; pump PWM disabled (fail-safe)");
         pinMode(PIN_OUT_PUMP, OUTPUT);
         digitalWrite(PIN_OUT_PUMP, LOW);
         s_isPwmInitialized = false;
-        return;
+        return false;
     }
 
     ledcWrite(LEDC_CH_PUMP, PUMP_DUTY_OFF);
     s_isPwmInitialized = true;
 #endif
+    return true;
 }
 
 #ifdef USE_WATERLEVEL
