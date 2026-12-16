@@ -32,6 +32,8 @@ const uint32_t WDT_TIMEOUT_SEC = 4;
 extern SPIClass spi; // Defined in TFT_eSPI\Processors\TFT_eSPI_ESP32.c (HSPI)
 extern TFT_eSPI tft; // Defined in Display.cpp
 
+extern const char* GEN_BUILD_VERSION; // version.py
+
 #if defined(LUPA_V1)
 // MAX31865 shares SPI bus with TFT
 Adafruit_MAX31865   rtd1(MAX1_CS, &spi);
@@ -94,6 +96,21 @@ bool handle_reset() {
     }
 }
 
+static void startupBanner() {
+    Debug.println();
+#if defined(LUPA_V1)
+    Debug.printf("---------- %s (V1) ----------\n", secrets::friendly_name);
+#elif defined(LUPA_V2)
+    Debug.printf("---------- %s (V2) ----------\n", secrets::friendly_name);
+#else
+    Debug.printf("---------- %s ----------\n", secrets::friendly_name);
+#endif
+    Debug.printf("Version:  %s\n", GEN_BUILD_VERSION);
+    Debug.printf("Hostname: %s\n", secrets::device_name);
+
+    Debug.println();
+}
+
 /**
  * Criticial initialization
  * Only initialize subsystems required for setting up OTA update and 
@@ -102,7 +119,10 @@ bool handle_reset() {
 bool initCritical() {
     Serial.begin(UART_DEBUG_BAUD);
 
+    startupBanner();
+
     IO::initGpio();
+    IO::initPwm();
     DebugLogger::init();
 
     Display::initDisplay();
@@ -207,12 +227,7 @@ void initSystem() {
     // Non-critical initialization
     //
 
-    IO::initPwm();
     //HomeAssistant::init();
-
-#if defined(LUPA_V2)
-    spi2.begin(MAX_SCLK, MAX_MISO, MAX_MOSI);
-#endif
 
 #if CONFIG_ENABLE_CONTROL_API
     Capture::initialize();

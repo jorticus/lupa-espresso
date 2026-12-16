@@ -7,10 +7,10 @@
 namespace IO {
 
     /// @brief Initialize GPIO
-    void initGpio();
+    bool initGpio();
 
     /// @brief Initialize PWM outputs
-    void initPwm();
+    bool initPwm();
 
     /// @brief Handle inputs
     void process();

@@ -67,7 +67,6 @@ static uint8_t s_rcPhase = 0;              // 0 = idle, 1 = discharge, 2 = settl
 static unsigned long s_rcFillCounter = 0;  // debounce sample counter
 #endif
 static unsigned long s_boilerInterval = 0;
-static bool s_isFailsafeTriggered = false;
 static float s_pumpRequested = 0.0f;
 static float s_pumpApplied = 0.0f;
 static bool s_fillSolenoidRequested = false;
@@ -134,7 +133,7 @@ void onButtonPress(int pin) {
 /// @brief Reset device into a fail-safe mode
 /// where any outputs are turned off.
 void failsafe() {
-    Debug.println("failsafe");
+    Debug.println("[IO] Failsafe");
 
     pinMode(PIN_OUT_HEAT, OUTPUT);
     pinMode(PIN_OUT_FILL_SOLENOID, OUTPUT);
@@ -167,7 +166,6 @@ void failsafe() {
     s_heaterScheduledOnUs = 0;
     s_outputApplicationTimestampUs = esp_timer_get_time();
     s_pumpCommandTimestampUs = static_cast<uint64_t>(esp_timer_get_time());
-    s_isFailsafeTriggered = true;
     portEXIT_CRITICAL(&s_outputMux);
 
     if (s_pumpMutex != nullptr) {
@@ -190,7 +188,7 @@ void initI2C() {
     ESP_ERROR_CHECK(i2c_new_master_bus(&i2c_bus_config, &i2c_bus));
 }
 
-void initGpio() {
+bool initGpio() {
     // Pressure sensors
     pinMode(I2C_SDA, INPUT_PULLUP);
     pinMode(I2C_SCL, INPUT_PULLUP);  // I2C #1
@@ -225,12 +223,12 @@ void initGpio() {
     buttons.onButtonPress(onButtonPress);
 
 #if defined(LUPA_V2)
-    // SPI busses
-    // spi2.begin(40, 39, 38, 41); // TODO: GPIO defs
+    spi2.begin(MAX_SCLK, MAX_MISO, MAX_MOSI);
 #endif
 
     // Just to be consistent, set IO into failsafe mode (outputs off)
     failsafe();
+    return true;
 }
 
 void initPwm() {
@@ -343,9 +341,9 @@ void readWaterLevel() {
             s_rcPhase = 0;
 
             const uint32_t mv = (uint32_t)analogReadMilliVolts(PIN_IN_WATER_FULL);
-            const uint32_t raw = (uint32_t)analogRead(PIN_IN_WATER_FULL);
-            Debug.printf("Boiler Level Sensor: %lu mV (raw %lu)\n",
-                         (unsigned long)mv, (unsigned long)raw);
+            // const uint32_t raw = (uint32_t)analogRead(PIN_IN_WATER_FULL);
+            // Debug.printf("Boiler Level Sensor: %lu mV (raw %lu)\n",
+            //              (unsigned long)mv, (unsigned long)raw);
 
             if (mv >= water_threshold_low_mv) {
                 bool became_low = false;
@@ -557,26 +555,26 @@ void process() {
     }
 
 #if CONFIG_ENABLE_PRESSURE_PROFILING
-    // Pump command-age watchdog (runs in the core task, independent of the control/sampler tasks).
-    // If the pump is applying >0 duty but no fresh setPumpDuty() has arrived within the timeout, the
-    // controller/sampler has stalled -> force the pump OFF. Non-latched: a fresh command re-enables.
-    //
-    // EXCLUDE FillTank: the boiler-fill cycle is a fully-async open-loop pump run -- beginFillTankCycle()
-    // commands the pump ON exactly ONCE and it must stay on for the whole fill. It has no
-    // continuously-refreshing driver (unlike closed-loop brew control), so the liveness premise does not hold and the watchdog would otherwise force the
-    // pump off mid-fill, stalling the fill cycle.
-    if (state != State::MachineState::FillTank)
-    {
-        portENTER_CRITICAL(&s_outputMux);
-        const float applied = s_pumpApplied;
-        const uint64_t cmd_age = static_cast<uint64_t>(esp_timer_get_time()) - s_pumpCommandTimestampUs;
-        portEXIT_CRITICAL(&s_outputMux);
-        if (applied > 0.0f && cmd_age > PUMP_COMMAND_WATCHDOG_US) {
-            setPumpDuty(0.0f);   // FORCE OFF FIRST (serialized via s_pumpMutex), then log
-            Debug.printf("PUMP WATCHDOG: command stale %llu us -> forced pump off\n",
-                         (unsigned long long)cmd_age);
-        }
-    }
+    // // Pump command-age watchdog (runs in the core task, independent of the control/sampler tasks).
+    // // If the pump is applying >0 duty but no fresh setPumpDuty() has arrived within the timeout, the
+    // // controller/sampler has stalled -> force the pump OFF. Non-latched: a fresh command re-enables.
+    // //
+    // // EXCLUDE FillTank: the boiler-fill cycle is a fully-async open-loop pump run -- beginFillTankCycle()
+    // // commands the pump ON exactly ONCE and it must stay on for the whole fill. It has no
+    // // continuously-refreshing driver (unlike closed-loop brew control), so the liveness premise does not hold and the watchdog would otherwise force the
+    // // pump off mid-fill, stalling the fill cycle.
+    // if (state != State::MachineState::FillTank)
+    // {
+    //     portENTER_CRITICAL(&s_outputMux);
+    //     const float applied = s_pumpApplied;
+    //     const uint64_t cmd_age = static_cast<uint64_t>(esp_timer_get_time()) - s_pumpCommandTimestampUs;
+    //     portEXIT_CRITICAL(&s_outputMux);
+    //     if (applied > 0.0f && cmd_age > PUMP_COMMAND_WATCHDOG_US) {
+    //         // setPumpDuty(0.0f);   // FORCE OFF FIRST (serialized via s_pumpMutex), then log
+    //         Debug.printf("PUMP WATCHDOG: command stale %llu us -> forced pump off\n",
+    //                      (unsigned long long)cmd_age);
+    //     }
+    // }
 #else
     // Activate pump when lever pulled.
     // This is separate from the Brewing state logic to keep things simple.
@@ -628,7 +626,26 @@ bool isBoilerTankLow() {
 }
 
 bool isLeverPulled() {
-    return (digitalRead(PIN_IN_LEVER) == HIGH);
+    // Time-based debounce: the raw input must stay at the new level for
+    // LEVER_DEBOUNCE_MS before the debounced state follows it. Called at a high
+    // rate from process()/isBrewing(), so polling here is sufficient.
+    static constexpr unsigned long LEVER_DEBOUNCE_MS = 20;
+    static bool s_leverStable = false;
+    static bool s_leverLastRaw = false;
+    static unsigned long s_leverLastRawChangeTs = 0;
+
+    const bool raw = (digitalRead(PIN_IN_LEVER) == HIGH);
+    const unsigned long now = millis();
+
+    if (raw != s_leverLastRaw) {
+        s_leverLastRaw = raw;
+        s_leverLastRawChangeTs = now;
+    }
+    else if (raw != s_leverStable && (now - s_leverLastRawChangeTs) >= LEVER_DEBOUNCE_MS) {
+        s_leverStable = raw;
+    }
+
+    return s_leverStable;
 }
 
 bool isBrewing() {
@@ -650,7 +667,6 @@ void setHeatPower(float duty) {
     portENTER_CRITICAL(&s_outputMux);
     s_heaterPower = duty;
     s_outputApplicationTimestampUs = esp_timer_get_time();
-    s_isFailsafeTriggered = false;
     portEXIT_CRITICAL(&s_outputMux);
 
     // Immediately turn off boiler, don't wait for next PWM cycle
@@ -666,13 +682,13 @@ void setHeat(bool en) {
 
     if (en) {
         if (en != prev_value) {
-            Debug.println("HEAT: ON");
+            Debug.println("[IO] HEAT: ON");
         }
         digitalWrite(PIN_OUT_HEAT, HIGH);
     }
     else {
         if (en != prev_value) {
-            Debug.println("HEAT: OFF");
+            Debug.println("[IO] HEAT: OFF");
         }
         digitalWrite(PIN_OUT_HEAT, LOW);
 
@@ -684,13 +700,12 @@ void setHeat(bool en) {
     portENTER_CRITICAL(&s_outputMux);
     s_isHeaterOn = en;
     s_outputApplicationTimestampUs = esp_timer_get_time();
-    s_isFailsafeTriggered = false;
     portEXIT_CRITICAL(&s_outputMux);
 }
 
 void setPump(bool en) {
 #if CONFIG_ENABLE_PRESSURE_PROFILING
-    setPumpDuty((en && !isWaterTankLow()) ? 1.0f : 0.0f);
+    setPumpDuty(en ? 1.0f : 0.0f);
 #else
     const bool pump_en = en && !isWaterTankLow();
     digitalWrite(PIN_OUT_PUMP, pump_en);
@@ -698,16 +713,12 @@ void setPump(bool en) {
     s_pumpRequested = pump_en ? 1.0f : 0.0f;
     s_pumpApplied = s_pumpRequested;
     s_outputApplicationTimestampUs = esp_timer_get_time();
-    s_isFailsafeTriggered = false;
     portEXIT_CRITICAL(&s_outputMux);
 #endif
 }
 
 void setPumpDuty(float duty) {
 #if CONFIG_ENABLE_PRESSURE_PROFILING
-    if (isWaterTankLow()) {
-        duty = 0.0f;
-    }
     const float requested_duty = duty;
     if (duty < 0.0f) {
         duty = 0.0f;
@@ -715,20 +726,19 @@ void setPumpDuty(float duty) {
         duty = 1.0f;
     }
 
-    // SAFETY: if PWM never initialized (LEDC attach or mutex alloc
-    // failed at boot), never drive the LEDC channel. Force the pin LOW and record the pump OFF so
-    // the rest of the system sees a consistent, de-energized state.
+    // Fallback if PWM was not initialized properly
     if (!s_isPwmInitialized) {
-        pinMode(PIN_OUT_PUMP, OUTPUT);
-        digitalWrite(PIN_OUT_PUMP, LOW);
-        portENTER_CRITICAL(&s_outputMux);
-        s_pumpRequested = requested_duty;
-        s_pumpApplied = 0.0f;
-        s_pumpCommandTimestampUs = static_cast<uint64_t>(esp_timer_get_time());
-        s_outputApplicationTimestampUs = s_pumpCommandTimestampUs;
-        portEXIT_CRITICAL(&s_outputMux);
+        if (duty <= 0.0f) {
+            Serial.printf("[IO] PUMP: OFF (fallback)\n");
+            digitalWrite(PIN_OUT_PUMP, false);
+        }
+        else {
+            Serial.printf("[IO] PUMP: ON (fallback)\n");
+            digitalWrite(PIN_OUT_PUMP, true);
+        }
         return;
     }
+
     const uint32_t iduty = static_cast<uint32_t>(static_cast<float>(PUMP_DUTY_ON) * duty);
 
     // Serialize the ENTIRE sequence (liveness stamp + change-check + LEDC write + metadata update)
@@ -739,21 +749,33 @@ void setPumpDuty(float duty) {
     }
 
     const uint64_t now = static_cast<uint64_t>(esp_timer_get_time());
+
     portENTER_CRITICAL(&s_outputMux);
     s_pumpCommandTimestampUs = now;                 // liveness: EVERY call, even if unchanged
-    const bool changed = s_pumpApplied != duty;
+    // const bool changed = s_pumpApplied != duty;
     portEXIT_CRITICAL(&s_outputMux);
 
-    if (changed) {
-        bool ok;
-        if (duty <= 0.0f) {
-            ok = ledcWriteChannel(LEDC_CH_PUMP, PUMP_DUTY_OFF);
-        }
-        else if (duty >= 1.0f) {
-            ok = ledcWriteChannel(LEDC_CH_PUMP, PUMP_DUTY_ON);
-        }
-        else {
-            ok = ledcWriteChannel(LEDC_CH_PUMP, iduty);
+    
+
+    // if (changed) {
+        Debug.printf("[IO] PUMP duty:%d\n", iduty);
+        bool ok = ledcWriteChannel(LEDC_CH_PUMP, iduty);
+
+        // if (duty <= 0.0f) {
+        //     Serial.printf("[IO] PUMP: OFF\n");
+        //     ok = ledcWriteChannel(LEDC_CH_PUMP, PUMP_DUTY_OFF);
+        // }
+        // else if (duty >= 1.0f) {
+        //     Serial.printf("[IO] PUMP: ON\n");
+        //     ok = ledcWriteChannel(LEDC_CH_PUMP, PUMP_DUTY_ON);
+        // }
+        // else {
+        //     Serial.printf("[IO] PUMP: duty=%d\n", iduty);
+        //     ok = ledcWriteChannel(LEDC_CH_PUMP, iduty);
+        // }
+
+        if (!ok) {
+            Debug.println("[IO]: ERR: PUMP PWM");
         }
 
         portENTER_CRITICAL(&s_outputMux);
@@ -763,14 +785,13 @@ void setPumpDuty(float duty) {
             s_pumpRequested = requested_duty;
             s_pumpApplied = duty;
             s_outputApplicationTimestampUs = now;
-            s_isFailsafeTriggered = false;
         }
 
         // SAFETY: if an OFF write FAILED, do NOT record applied=0 -- leave s_pumpApplied at its prior
         // (nonzero) value so the command-age watchdog keeps retrying the shutdown rather than
         // believing the pump is already off while the hardware may still be energized.
         portEXIT_CRITICAL(&s_outputMux);
-    }
+    // }
 
     if (s_pumpMutex != nullptr) {
         xSemaphoreGive(s_pumpMutex);
@@ -779,12 +800,12 @@ void setPumpDuty(float duty) {
 }
 
 void setWaterFillSolenoid(bool en) {
+    Serial.printf("[IO] FILL SOLENOID: %d\n", en);
     digitalWrite(PIN_OUT_FILL_SOLENOID, en);
     portENTER_CRITICAL(&s_outputMux);
     s_fillSolenoidRequested = en;
     s_fillSolenoidApplied = en;
     s_outputApplicationTimestampUs = esp_timer_get_time();
-    s_isFailsafeTriggered = false;
     portEXIT_CRITICAL(&s_outputMux);
 }
 
@@ -813,7 +834,7 @@ OutputSnapshot getOutputSnapshot() {
         .heater_pin_active = s_isHeaterOn,
         .fill_solenoid_requested = s_fillSolenoidRequested,
         .fill_solenoid_applied = s_fillSolenoidApplied,
-        .failsafe_active = s_isFailsafeTriggered,
+        .failsafe_active = false,
         .heater_window_id = s_heaterWindowId,
         .heater_window_start_us = s_heaterWindowStartUs,
         .heater_scheduled_on_us = s_heaterScheduledOnUs,

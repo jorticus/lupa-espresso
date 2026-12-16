@@ -34,7 +34,8 @@ static void setUiFaultLocked(FaultState fault, const char* message) {
     portEXIT_CRITICAL(&s_snapshotMux);
 }
 
-const unsigned long lever_debounce_interval_ms = 500;
+const unsigned long lever_debounce_interval_ms = 250;
+static unsigned long t_last_state_change = 0;
 static unsigned long t_idle_start = 0;
 static unsigned long t_error_start = 0;
 static unsigned long t_steam_start = 0;
@@ -167,6 +168,7 @@ bool detectFaults()
         uiState = MachineState::Fault;
         return true;
     }
+
     return false;
 }
 
@@ -185,11 +187,11 @@ void beginBrew()
     auto t_now = millis();
 
     // TODO: This broke after moving into a task
-    // // De-bounce
-    // // (prevent another shot from being registered if lever is quickly released and pulled again)
-    // if ((brewStats.end_brew_time > 0) && ((t_now - brewStats.end_brew_time) < lever_debounce_interval_ms)) {
-    //     return;
-    // }
+    // De-bounce
+    // (prevent another shot from being registered if lever is quickly released and pulled again)
+    if ((brewStats.end_brew_time > 0) && ((t_now - brewStats.end_brew_time) < lever_debounce_interval_ms)) {
+        return;
+    }
 
     // Restart brew timer
     portENTER_CRITICAL(&s_snapshotMux);
@@ -210,6 +212,7 @@ void beginBrew()
 /// @brief End a brew
 void endBrew()
 {
+    Debug.println("END BREW");
     BrewControl::stop();
 
     resetIdleTimer();
@@ -219,8 +222,7 @@ void endBrew()
     // Stop brew timer
     portENTER_CRITICAL(&s_snapshotMux);
     brewStats.end_brew_time = millis();
-    const unsigned long brew_duration =
-        brewStats.end_brew_time - brewStats.start_brew_time;
+    const unsigned long brew_duration = brewStats.end_brew_time - brewStats.start_brew_time;
     brewStats.total_volume = SensorSampler::getNetGroupVolume();
     const BrewStats debug_stats = brewStats;
     portEXIT_CRITICAL(&s_snapshotMux);
@@ -239,6 +241,7 @@ void endBrew()
 #if true
     // Switch into steaming mode (only if brew was longer than 10sec)
     if (brew_duration > 10000) {
+        Debug.println("Auto steam mode on");
         HeatControl::setProfile(HeatControl::BoilerProfile::Steam);
     }
 #endif
@@ -312,16 +315,12 @@ void beginFillTankCycle()
     IO::setPump(true);
 }
 
-void stopFillTankCycle()
-{
-    IO::setPump(false);
-    IO::setWaterFillSolenoid(false);
-}
-
 /// @brief One time trigger on state transition
 /// @param lastState The previous state
 /// @param newState The new state
 void onStateChanged(MachineState lastState, MachineState newState) {
+
+    t_last_state_change = millis();
 
     // Detect and handle sleep state
     switch (newState) {
@@ -331,8 +330,6 @@ void onStateChanged(MachineState lastState, MachineState newState) {
             break;
             
         case MachineState::Off:
-            // Display::setBrightness(0.0f);
-            // Display::turnOff();
             HeatControl::setProfile(HeatControl::BoilerProfile::Off);
             IO::failsafe();
 
@@ -371,11 +368,7 @@ void onStateChanged(MachineState lastState, MachineState newState) {
                 // When transitioning from Off->On, start the power-on animation.
                 // This will set the display brightness as needed.
                 UI::triggerAnimation(UI::Anim::PowerOn);
-                //Display::setBrightness(CONFIG_FULL_BRIGHTNESS);
             }
-            // else {
-            //     Display::setBrightness(CONFIG_FULL_BRIGHTNESS);
-            // }
 
             // Set boiler to the brew profile if waking up from an idle/off state
             // (ie, not in the Steam profile)
@@ -464,8 +457,7 @@ void processState()
                 break;
             }
             if (IO::isLeverPulled()) {
-                // (Won't result in a good brew, but allow this for testing / flushing the system)
-                // TODO: How should this behave with dynamic brew profiles? should we force a manual profile?
+                // Won't result in a good brew, but allow this for flushing the system
                 setUiStateLocked(MachineState::Brewing);
                 break;
             }
@@ -525,7 +517,13 @@ void processState()
                 setUiStateLocked(MachineState::PostBrew);
             }
             // If lever is released, stop brewing even if profile not finished.
-            else if (!IO::isLeverPulled()) {
+            // Require the debounce interval to have elapsed since the last
+            // state change so a noisy lever read right after entering Brewing
+            // cannot abort the shot immediately.
+            else if (
+                !IO::isLeverPulled() &&
+                (millis() - t_last_state_change > lever_debounce_interval_ms))
+            {
                 endBrew();
                 setUiStateLocked(MachineState::Ready);
             }
@@ -544,7 +542,6 @@ void processState()
         case MachineState::StabilizePressure:
         {
             if (detectFaults()) {
-                IO::setPump(false);
                 break;
             }
 
@@ -596,10 +593,8 @@ void processState()
         case MachineState::FillTank:
             // This state is entered when we need to fill the boiler tank.
             // Brewing is not allowed during this time.
-            if (detectFaults()) {
-                stopFillTankCycle();
-                break;
-            }
+
+            if (detectFaults()) break;
 
             if (!IO::isBoilerTankLow()) {
                 Debug.println("Boiler Full");
