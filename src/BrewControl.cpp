@@ -24,27 +24,20 @@ enum class ControlMode {
     FlowRate
 };
 
-struct ControlPolicy {
-    uint32_t max_invalid_pressure_ticks = 5;  // ~0.5 s at the 100 ms sample rate
-    float flow_pressure_ceiling_bar = 9.5f;
-    float cascade_hardcut_bar = 11.5f;
-    float channel_flow_factor = 1.8f;
-    float channel_flow_offset_ml_s = 1.5f;
-    float fill_duty = 1.0f;
-    float profile_handoff_bar = 0.5f;
-    uint32_t profile_max_fill_ms = 6000;
-    float standard_handoff_bar = 4.0f;
-    uint32_t standard_max_fill_ms = 8000;
-    float fill_reported_command_bar = 3.0f;
-    float dynamic_pressure_step_bar = 1.5f;
-    float dynamic_pressure_gap_bar = 2.0f;
-    float enabled_pressure_floor_bar = 0.05f;
-    uint32_t minimum_summary_ticks = 10;
-    uint32_t channel_threshold_percent = 15;
-    uint32_t saturation_threshold_percent = 40;
-};
+/// @brief Threshold below which control loop does not run, allowing for 100% duty during preinfusion
+const float    PREINFUSION_PRESSURE_THRESHOLD = 4.0f; // Bar
+const uint32_t PREINFUSION_MAX_DURATION = 15000; // ms
 
-static constexpr ControlPolicy CONTROL_POLICY = {};
+const float channel_flow_factor = 1.8f; // What is this?
+const float channel_flow_offset_ml_s = 1.5f;
+
+// These are heuristics for post brew stats, not important
+uint32_t channel_threshold_percent = 15;
+uint32_t saturation_threshold_percent = 40;
+
+// Tuning to enable 100% duty fill control during large step changes
+float dynamic_pressure_step_bar = 1.5f;
+float dynamic_pressure_gap_bar = 2.0f;
 
 struct ShotAccumulator {
     double pressure_bar = 0.0;
@@ -65,7 +58,7 @@ struct RuntimeState {
     uint32_t invalid_pressure_ticks = 0;
 
     // Profile selection and configured targets persist while no shot is active.
-    BrewProfile profile = BrewProfile::Standard;
+    BrewProfile profile = BrewProfile::FixedPressure;
     ControlMode control_mode = ControlMode::Pressure;
     float setpoint_pressure = CONFIG_TARGET_BREW_PRESSURE;
     float setpoint_flow_rate = 0.0f;
@@ -131,7 +124,7 @@ static void setControlMode(ControlMode mode) {
                 break;
         }
 
-        IO::setPump(false);
+        // IO::setPump(false);
     }
 }
 
@@ -142,6 +135,7 @@ void disableOutput() {
 }
 
 void endBrew() {
+    Debug.println("[Brew] End brew");
     disableOutput();
     s_runtime.trigger_brew_end = true;
 }
@@ -150,6 +144,7 @@ void setPressure(float sp) {
     Debug.printf("Target pressure: %.1f\n", sp);
 
     if (sp <= __FLT_EPSILON__) {
+        Debug.println("[Brew] Pump off - Pressure sp 0");
         disableOutput();
         return;
     }
@@ -162,6 +157,7 @@ void setFlowRate(float sp) {
     Debug.printf("Target flowrate: %.1f\n", sp);
 
     if (sp <= __FLT_EPSILON__) {
+        Debug.println("[Brew] Pump off - Flow sp 0");
         disableOutput();
         return;
     }
@@ -204,7 +200,12 @@ void processDynamic(const ProfileDefs::State& state)
 
 
 void notifyTick() {
-    xTaskNotifyGive(s_runtime.task);
+    // SAFETY: null until the control task has registered itself (it starts after the
+    // sampler). A notification sent before then would target an arbitrary/absent task;
+    // losing a tick pre-registration is harmless (the pump is off and no shot is active).
+    if (s_runtime.task != nullptr) {
+        xTaskNotifyGive(s_runtime.task);
+    }
 }
 
 struct RegulationResult {
@@ -225,42 +226,8 @@ struct ControlTickInput {
     float dt_s;
 };
 
-struct FillPolicy {
-    float handoff_pressure_bar;
-    uint32_t maximum_duration_ms;
-    bool disarm_preinfusion_cap;
-};
-
-static FillPolicy fillPolicy(BrewProfile profile) {
-    switch (profile) {
-        case BrewProfile::Standard:
-            // The standard shot purges more air before regulated pressure takes over.
-            return {
-                CONTROL_POLICY.standard_handoff_bar,
-                CONTROL_POLICY.standard_max_fill_ms,
-                true,
-            };
-        case BrewProfile::FixedPressure:
-        case BrewProfile::FixedFlow:
-        case BrewProfile::Dynamic:
-            // Named/fixed profiles hand off immediately after pressure is established.
-            return {
-                CONTROL_POLICY.profile_handoff_bar,
-                CONTROL_POLICY.profile_max_fill_ms,
-                false,
-            };
-    }
-    return {
-        CONTROL_POLICY.profile_handoff_bar,
-        CONTROL_POLICY.profile_max_fill_ms,
-        false,
-    };
-}
-
-static RegulationResult runCascade(
-    ControlMode mode,
-    float command,
-    const ControlTickInput& input) {
+static RegulationResult runCascade(ControlMode mode, float command, const ControlTickInput& input)
+{
     switch (mode) {
         case ControlMode::Pressure:
             return {
@@ -272,70 +239,68 @@ static RegulationResult runCascade(
                 command,
                 ControlMode::Pressure,
             };
+
         case ControlMode::FlowRate:
             return {
                 s_runtime.cascade.tickFlow(
                     command,
                     input.pressure_bar,
                     input.flow1_ml_s,
-                    CONTROL_POLICY.flow_pressure_ceiling_bar,
+                    CONFIG_TARGET_BREW_PRESSURE, // safe maximum
                     input.dt_s),
                 command,
                 ControlMode::FlowRate,
             };
+
         case ControlMode::Disabled:
             return {0.0f, 0.0f, ControlMode::Disabled};
     }
     return {0.0f, 0.0f, ControlMode::Disabled};
 }
 
-static RegulationResult runFillPhase(const ControlTickInput& input) {
-    const FillPolicy policy = fillPolicy(s_runtime.profile);
-    const bool pressurized =
-        input.pressure_bar >= policy.handoff_pressure_bar;
-    const bool timed_out = input.shot_time_ms >= policy.maximum_duration_ms;
+static RegulationResult runPreinfusionPhase(const ControlTickInput& input) {
+    const bool pressurized = input.pressure_bar >= PREINFUSION_PRESSURE_THRESHOLD;
+    const bool timed_out = input.shot_time_ms >= PREINFUSION_MAX_DURATION;
 
-    RegulationResult result = {
-        CONTROL_POLICY.fill_duty,
-        CONTROL_POLICY.fill_reported_command_bar,
-        ControlMode::Pressure,
-    };
+    // End preinfusion, start main regulation loop
     if (pressurized || timed_out) {
         s_runtime.cascade.handoff(
             input.pressure_bar,
-            CONTROL_POLICY.fill_duty,
+            1.0f, // duty
             input.flow1_ml_s);
-        if (policy.disarm_preinfusion_cap) {
-            s_runtime.cascade.disarmPreinfusion();
-        }
+
+        s_runtime.cascade.disarmPreinfusion();
+
         s_runtime.shot_phase = ShotPhase::Regulate;
         s_runtime.regulate_start_ms = input.now_ms;
         s_runtime.profile_stage_index = 0;
         s_runtime.profile_stage_last_index = -1;
     }
-    return result;
+
+    return {
+        1.0f, // 100% on
+        CONFIG_TARGET_BREW_PRESSURE, // commanded pressure (request maximum) - not actually used here
+        ControlMode::Disabled, // disable the control loop
+    };
 }
 
 static RegulationResult runRegulatedPhase(const ControlTickInput& input) {
     ControlMode mode = ControlMode::Disabled;
     switch (s_runtime.profile) {
-        case BrewProfile::Standard:
-            // The standard profile always pressure-tracks its configured target.
-            mode = ControlMode::Pressure;
-            break;
         case BrewProfile::FixedPressure:
             // Fixed pressure bypasses the dynamic stage sequencer.
             mode = ControlMode::Pressure;
             break;
+
         case BrewProfile::FixedFlow:
             // Fixed flow uses the same cascade with the flow-domain input.
             mode = ControlMode::FlowRate;
             break;
+
         case BrewProfile::Dynamic: {
             // Dynamic stages select the target/mode first; regulation remains common.
             const ProfileDefs::State state = {
-                .timeElapsedMs =
-                    input.now_ms - s_runtime.regulate_start_ms,
+                .timeElapsedMs = (input.now_ms - s_runtime.regulate_start_ms),
                 .dt_s = input.dt_s,
                 .currPressure = input.pressure_bar,
                 .setPressure = s_runtime.setpoint_pressure,
@@ -357,32 +322,33 @@ static RegulationResult runRegulatedPhase(const ControlTickInput& input) {
                 ControlMode::FlowRate,
                 s_runtime.setpoint_flow_rate,
                 input);
+
         case ControlMode::Pressure:
-            if (s_runtime.profile != BrewProfile::Dynamic ||
-                s_runtime.setpoint_pressure >
-                    CONTROL_POLICY.enabled_pressure_floor_bar) {
+            // TODO: Why the check for not dynamic?
+            if (s_runtime.profile != BrewProfile::Dynamic || s_runtime.setpoint_pressure > 0.0f) {
+
+                // TODO: Need to evaluate if this is needed
                 if (s_runtime.profile == BrewProfile::Dynamic &&
-                    s_runtime.setpoint_pressure -
-                            s_runtime.previous_profile_setpoint >
-                                CONTROL_POLICY.dynamic_pressure_step_bar &&
-                    s_runtime.setpoint_pressure - input.pressure_bar >
-                            CONTROL_POLICY.dynamic_pressure_gap_bar) {
+                    (s_runtime.setpoint_pressure - s_runtime.previous_profile_setpoint) > dynamic_pressure_step_bar &&
+                    (s_runtime.setpoint_pressure - input.pressure_bar) > dynamic_pressure_gap_bar) {
                     s_runtime.cascade.armPreinfusion();
                 }
+
                 if (s_runtime.profile == BrewProfile::Dynamic) {
-                    s_runtime.previous_profile_setpoint =
-                        s_runtime.setpoint_pressure;
+                    s_runtime.previous_profile_setpoint = s_runtime.setpoint_pressure;
                 }
+
                 return runCascade(
                     ControlMode::Pressure,
                     s_runtime.setpoint_pressure,
                     input);
             }
-            // An inactive Dynamic pressure stage uses the disabled path below.
-            [[fallthrough]];
+
+        [[fallthrough]];
         case ControlMode::Disabled:
             break;
     }
+
     return runCascade(
         ControlMode::Disabled,
         0.0f,
@@ -406,8 +372,7 @@ static void recordControlTick(
     portENTER_CRITICAL(&s_runtime.observation_mux);
     s_runtime.observation.timestamp_us = tick_end_us;
     s_runtime.observation.dt_us = input.dt_us;
-    s_runtime.observation.execution_us =
-        static_cast<uint32_t>(tick_end_us - input.start_us);
+    s_runtime.observation.execution_us = static_cast<uint32_t>(tick_end_us - input.start_us);
     s_runtime.observation.sequence++;
     s_runtime.observation.overrun_total = input.overrun_total;
     s_runtime.observation.setpoint = s_runtime.setpoint_pressure;
@@ -419,8 +384,7 @@ static void recordControlTick(
     s_runtime.observation.duty = regulation.duty;
     s_runtime.observation.profile = static_cast<uint8_t>(s_runtime.profile);
     s_runtime.observation.phase = static_cast<uint8_t>(s_runtime.shot_phase);
-    s_runtime.observation.submode =
-        regulation.mode == ControlMode::FlowRate ? 1u : 0u;
+    s_runtime.observation.submode = regulation.mode == ControlMode::FlowRate ? 1u : 0u;
     s_runtime.observation.active = true;
 
     if (s_runtime.shot_phase == ShotPhase::Regulate) {
@@ -456,11 +420,11 @@ static void recordControlTick(
     s_runtime.shot_accumulator.conductance += conductance;
     s_runtime.shot_accumulator.duty += regulation.duty;
     s_runtime.shot_accumulator.regulated_ticks++;
-    if (input.pressure_bar > 2.0f &&
-        input.flow1_ml_s >
-            CONTROL_POLICY.channel_flow_factor * conductance *
-                input.pressure_bar +
-            CONTROL_POLICY.channel_flow_offset_ml_s) {
+
+    // Channelling detection
+    // TODO: Fix this AI slop logic
+    if ((input.pressure_bar > 2.0f) &&
+        (input.flow1_ml_s > channel_flow_factor * conductance * input.pressure_bar + channel_flow_offset_ml_s)) {
         s_runtime.shot_accumulator.channel_ticks++;
     }
     if (regulation.duty >= 0.98f) {
@@ -469,103 +433,106 @@ static void recordControlTick(
 }
 
 void processControlLoop() {
-        const uint32_t pending_ticks = ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
-        ControlTickInput input = {};
-        input.start_us = esp_timer_get_time();
+    const uint32_t pending_ticks = ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+    ControlTickInput input = {};
+    input.start_us = esp_timer_get_time();
+
+    // Overrun monitoring
+    portENTER_CRITICAL(&s_runtime.observation_mux);
+    if (pending_ticks > 1) {
+        s_runtime.observation.overrun_total += pending_ticks - 1;
+    }
+    const uint32_t overrun_total = s_runtime.observation.overrun_total;
+    portEXIT_CRITICAL(&s_runtime.observation_mux);
+
+    // Deactivate control loop
+    if (!s_runtime.run || !IO::isLeverPulled()) {
+        portENTER_CRITICAL(&s_runtime.observation_mux);
+        s_runtime.observation.active = false;
+        s_runtime.observation.overrun_total = overrun_total;
+        portEXIT_CRITICAL(&s_runtime.observation_mux);
+        return;
+    }
+
+    // Prepare next control loop input sample
+    input.now_ms = millis();
+    input.shot_time_ms = input.now_ms - s_runtime.start_time_ms;
+    input.dt_us = s_runtime.last_timestamp_us == 0
+        ? 0
+        : static_cast<uint32_t>(
+            input.start_us - s_runtime.last_timestamp_us);
+    input.overrun_total = overrun_total;
+    s_runtime.last_timestamp_us = input.start_us;
+
+    input.dt_s = static_cast<float>(input.dt_us) * 0.000001f;
+    input.pressure_bar = SensorSampler::getPressureUnfiltered();
+    input.flow1_ml_s = SensorSampler::getFlowRate();
+    input.flow2_ml_s = SensorSampler::getFlow2Rate();
+
+    // Short pressure dropouts hold the last pump command. A sustained dropout
+    // is a real sensor fault: fail safe, reset the controller, and end the shot.
+    if (!SensorSampler::isPressureValid()) {
+        if (++s_runtime.invalid_pressure_ticks >= 5/*ticks*/) {
+            IO::setPump(false);
+            s_runtime.cascade.reset();
+            s_runtime.shot_phase = ShotPhase::Preinfuse;
+            s_runtime.run = false;
+            s_runtime.trigger_brew_end = true;
+#if CONFIG_ENABLE_CONTROL_API
+            s_runtime.abort_reason = Capture::ShotAbortReason::PressureInvalid;
+#endif
+            Debug.println("BrewControl: aborting shot - pressure invalid (sustained)");
+        }
 
         portENTER_CRITICAL(&s_runtime.observation_mux);
-        if (pending_ticks > 1) {
-            s_runtime.observation.overrun_total += pending_ticks - 1;
-        }
-        const uint32_t overrun_total =
-            s_runtime.observation.overrun_total;
+        s_runtime.observation.active = false;
+        s_runtime.observation.overrun_total = overrun_total;
         portEXIT_CRITICAL(&s_runtime.observation_mux);
+        return;
+    }
+    s_runtime.invalid_pressure_ticks = 0;
 
-        if (!s_runtime.run || !IO::isLeverPulled()) {
-            portENTER_CRITICAL(&s_runtime.observation_mux);
-            s_runtime.observation.active = false;
-            s_runtime.observation.overrun_total = overrun_total;
-            portEXIT_CRITICAL(&s_runtime.observation_mux);
-            return;
-        }
+    // Run a tick of the control loop
+    RegulationResult regulation = {};
+    switch (s_runtime.shot_phase) {
+        case ShotPhase::Preinfuse:
+            regulation = runPreinfusionPhase(input);
+            break;
+        case ShotPhase::Regulate:
+            regulation = runRegulatedPhase(input);
+            break;
+        case ShotPhase::Inactive:
+            regulation = {
+                0.0f,
+                0.0f,
+                ControlMode::Disabled,
+            };
+            break;
+    }
 
-        input.now_ms = millis();
-        input.shot_time_ms = input.now_ms - s_runtime.start_time_ms;
-        input.dt_us = s_runtime.last_timestamp_us == 0
-            ? 0
-            : static_cast<uint32_t>(
-                input.start_us - s_runtime.last_timestamp_us);
-        input.overrun_total = overrun_total;
-        s_runtime.last_timestamp_us = input.start_us;
-        input.dt_s = static_cast<float>(input.dt_us) * 0.000001f;
-        input.pressure_bar = SensorSampler::getPressureUnfiltered();
-        input.flow1_ml_s = SensorSampler::getFlowRate();
-        input.flow2_ml_s = SensorSampler::getFlow2Rate();
+    // NOTE: I don't think this is needed
+    // // The cascade is the sole actuator authority. This near-OPV cut is only
+    // // a catastrophic backstop; normal pressure limiting remains in the cascade.
+    // if (s_runtime.shot_phase == ShotPhase::Regulate &&
+    //     input.pressure_bar > cascade_hardcut_bar) {
+    //     regulation.duty = 0.0f;
+    // }
 
-        // Short pressure dropouts hold the last pump command. A sustained dropout
-        // is a real sensor fault: fail safe, reset the controller, and end the shot.
-        if (!SensorSampler::isPressureValid()) {
-            if (++s_runtime.invalid_pressure_ticks >=
-                CONTROL_POLICY.max_invalid_pressure_ticks) {
-                IO::setPump(false);
-                s_runtime.cascade.reset();
-                s_runtime.shot_phase = ShotPhase::Fill;
-                s_runtime.run = false;
-                s_runtime.trigger_brew_end = true;
-#if CONFIG_ENABLE_CONTROL_API
-                s_runtime.abort_reason =
-                    Capture::ShotAbortReason::PressureInvalid;
-#endif
-                Debug.println(
-                    "BrewControl: aborting shot - pressure invalid (sustained)");
-            }
-            portENTER_CRITICAL(&s_runtime.observation_mux);
-            s_runtime.observation.active = false;
-            s_runtime.observation.overrun_total = overrun_total;
-            portEXIT_CRITICAL(&s_runtime.observation_mux);
-            return;
-        }
-        s_runtime.invalid_pressure_ticks = 0;
+    // A stop can arrive while this tick is calculating.
+    if (s_runtime.run) {
+        IO::setPumpDuty(regulation.duty);
+    }
 
-        RegulationResult regulation = {};
-        switch (s_runtime.shot_phase) {
-            case ShotPhase::Fill:
-                regulation = runFillPhase(input);
-                break;
-            case ShotPhase::Regulate:
-                regulation = runRegulatedPhase(input);
-                break;
-            case ShotPhase::Inactive:
-                regulation = {
-                    0.0f,
-                    0.0f,
-                    ControlMode::Disabled,
-                };
-                break;
-        }
-
-        // The cascade is the sole actuator authority. This near-OPV cut is only
-        // a catastrophic backstop; normal pressure limiting remains in the cascade.
-        if (s_runtime.shot_phase == ShotPhase::Regulate &&
-            input.pressure_bar > CONTROL_POLICY.cascade_hardcut_bar) {
-            regulation.duty = 0.0f;
-        }
-
-        // A stop can arrive while this tick is calculating.
-        if (s_runtime.run) {
-            IO::setPumpDuty(regulation.duty);
-        }
-
-        recordControlTick(
-            input,
-            esp_timer_get_time(),
-            regulation);
+    recordControlTick(
+        input,
+        esp_timer_get_time(),
+        regulation);
 }
 
 static void selectProfile(BrewProfile profile) {
     s_runtime.profile = profile;
     s_runtime.cascade.reset();
-    s_runtime.shot_phase = ShotPhase::Fill;
+    s_runtime.shot_phase = ShotPhase::Preinfuse;
 
     switch (profile) {
         case BrewProfile::FixedPressure:
@@ -582,20 +549,11 @@ static void selectProfile(BrewProfile profile) {
             s_runtime.control_mode = ControlMode::Pressure;
             Debug.println("Brew profile: Dynamic");
             break;
-        case BrewProfile::Standard:
-            s_runtime.control_mode = ControlMode::Pressure;
-            setPressure(param_brewPressure.value());
-            Debug.println("Brew profile: Built-In");
-            break;
+
     }
 }
 
 bool setProfile(const std::string& profileName) {
-    if (profileName == "Built-In") {
-        selectProfile(BrewProfile::Standard);
-        s_runtime.dynamic_profile_name = profileName;
-        return true;
-    }
     if (profileName == "Fixed Pressure") {
         selectProfile(BrewProfile::FixedPressure);
         s_runtime.dynamic_profile_name = profileName;
@@ -633,14 +591,17 @@ void start() {
     s_runtime.last_timestamp_us = 0;
     s_runtime.trigger_brew_end = false;
     s_runtime.invalid_pressure_ticks = 0;
+
     portENTER_CRITICAL(&s_runtime.observation_mux);
     s_runtime.metrics_valid = false;
     portEXIT_CRITICAL(&s_runtime.observation_mux);
+
     s_runtime.cascade.reset();
     s_runtime.previous_profile_setpoint = 0.0f;
-    s_runtime.shot_phase = ShotPhase::Fill;
+    s_runtime.shot_phase = ShotPhase::Preinfuse;
     s_runtime.regulate_start_ms = 0;
     s_runtime.shot_accumulator = {};
+
     // Clear the controller-facing sliding flow-rate history so this shot's handoff/estimator does
     // not inherit the previous shot's flow window (audit 2026-08-28).
     SensorSampler::resetFlowRateHistory();
@@ -655,6 +616,7 @@ void start() {
         s_runtime.setpoint_pressure,
         esp_timer_get_time());
 #endif
+
     s_runtime.peak_pressure_bar = 0.0f;
 
     // Immediately turn on pump for responsiveness
@@ -664,8 +626,8 @@ void start() {
     // NOTE: do NOT pre-run the profile stage machine here. It used to be called with fabricated
     // sensor state (currPressure=0, dt=0), which prematurely activated the first stage(s) against
     // fake pressure -- e.g. Slayer's Conditional(P<2) always passed at P=0, activating SetFlowRate
-    // before the FILL phase and leaving a stale flow mode/target. The profile now starts cleanly at
-    // the FILL->REGULATE handoff (index reset there) using REAL measured pressure.
+    // before the Preinfuse phase and leaving a stale flow mode/target. The profile now starts cleanly at
+    // the Preinfuse->REGULATE handoff (index reset there) using REAL measured pressure.
 }
 
 void stop() {
@@ -674,15 +636,19 @@ void stop() {
 
     // Immediately turn off pump for responsiveness
     IO::setPump(false);
+    
+    Debug.println("Stop brew profile");
 
     // Freeze the in-RAM shot snapshot for post-shot analysis (pull via the automation API).
     const uint32_t preinfuse_ms =
         s_runtime.regulate_start_ms > s_runtime.start_time_ms
             ? s_runtime.regulate_start_ms - s_runtime.start_time_ms
             : 0u;
+
     // Net group volume (flow1 - flow2) for the recorded shot summary -- what was actually delivered
     // to the head, not raw pump throughput (which over-reports when the OPV returns flow).
     const float volume_ml = SensorSampler::getNetGroupVolume();
+
 #if CONFIG_ENABLE_CONTROL_API
     Capture::freezeShot(
         esp_timer_get_time(),
@@ -694,12 +660,11 @@ void stop() {
 #endif
 
     // Publish the Home Assistant shot summary (only for a real regulated shot).
-    if (s_runtime.shot_accumulator.regulated_ticks >
-        CONTROL_POLICY.minimum_summary_ticks) {
+    // TODO: Use brewstats as the gate, not regulated ticks counter
+    if (s_runtime.shot_accumulator.regulated_ticks > 10) {
         BrewControl::ShotSummary summary = {};
         summary.valid = true;
-        summary.duration_s =
-            static_cast<float>(millis() - s_runtime.start_time_ms) * 0.001f;
+        summary.duration_s = static_cast<float>(millis() - s_runtime.start_time_ms) * 0.001f;
         summary.preinfuse_s = static_cast<float>(preinfuse_ms) * 0.001f;
         summary.volume_ml = volume_ml;
         summary.peak_pressure_bar = s_runtime.peak_pressure_bar;
@@ -715,18 +680,18 @@ void stop() {
         summary.channeled =
             s_runtime.shot_accumulator.channel_ticks * 100u >=
             s_runtime.shot_accumulator.regulated_ticks *
-                CONTROL_POLICY.channel_threshold_percent;
+                channel_threshold_percent;
         summary.pump_saturated =
             s_runtime.shot_accumulator.saturated_ticks * 100u >=
             s_runtime.shot_accumulator.regulated_ticks *
-                CONTROL_POLICY.saturation_threshold_percent;
+                saturation_threshold_percent;
+
         portENTER_CRITICAL(&s_runtime.summary_mux);
         s_runtime.last_summary = summary;
         portEXIT_CRITICAL(&s_runtime.summary_mux);
     }
-    s_runtime.shot_phase = ShotPhase::Inactive;
 
-    Debug.println("Stop brew profile");
+    s_runtime.shot_phase = ShotPhase::Inactive;
 }
 
 ShotSummary getLastShotSummary() {
@@ -746,8 +711,6 @@ BrewProfile getSelectedProfile() {
 
 std::string getProfileString() {
     switch (s_runtime.profile) {
-        case BrewProfile::Standard:
-            return "Built-In";
         case BrewProfile::FixedPressure:
             return "Fixed Pressure";
         case BrewProfile::FixedFlow:
@@ -755,12 +718,11 @@ std::string getProfileString() {
         case BrewProfile::Dynamic:
             return s_runtime.dynamic_profile_name;
     }
-    return "Built-In";
+    return "Unknown";
 }
 
 std::vector<std::string> getAvailableProfiles() {
     std::vector<std::string> profileNames = {
-        "Built-In",
         "Fixed Pressure",
         "Fixed Flow",
     };
@@ -800,6 +762,9 @@ ControlObservation getControlObservation() {
     return observation;
 }
 
+/// @brief Register the calling task as the control-loop consumer.
+/// MUST be called from inside the control task itself: the handle is used to wake this
+/// exact task, so capturing it from setup()/any creator task would notify the wrong task.
 void initControlLoop()
 {
     s_runtime.task = xTaskGetCurrentTaskHandle();

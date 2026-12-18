@@ -196,6 +196,7 @@ void taskCoreFunc(void* ctx) {
  * Highest priority loop to ensure strict timing of the control loop.
  */
 void taskControlLoopFunc(void* ctx) {
+    BrewControl::initControlLoop();   // must run on THIS task so notifyTick() wakes it
     Debug.println("Control Loop Task Started");
 
     while (true) {
@@ -235,9 +236,6 @@ void initSystem() {
     bool isSensorsInitialized = SensorSampler::initialize();
 
     HeatControl::initControlLoop();
-    BrewControl::initControlLoop();
-
-    SensorSampler::start();
 
     // // Initialize SPIFFS
     // Serial.println("Mount SPIFFS");

@@ -8,8 +8,6 @@
 namespace BrewControl {
 
     enum class BrewProfile : uint8_t {
-        /// @brief Standard shot: full-duty fill, 4 bar handoff, then pressure regulation.
-        Standard = 0,
         FixedPressure = 1,
         FixedFlow = 2,
         Dynamic = 3,
@@ -29,7 +27,7 @@ namespace BrewControl {
     /// @brief Cascade shot phase (two-stage preinfusion).
     enum class ShotPhase : uint8_t {
         Inactive = 0,
-        Fill = 1,
+        Preinfuse = 1,
         Regulate = 2,
     };
 
